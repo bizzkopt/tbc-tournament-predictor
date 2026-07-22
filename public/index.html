@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Predict TBC tournament outcomes from a Challonge bracket and historical player records.">
+    <title>TBC Tournament Predictor</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23ee5f38'/%3E%3Ctext x='32' y='39' text-anchor='middle' font-family='Arial' font-size='18' font-weight='700' fill='white'%3ETBC%3C/text%3E%3C/svg%3E">
+    <link rel="stylesheet" href="./styles.css?v=header-cleanup-1">
+  </head>
+  <body>
+    <header class="app-header">
+      <a class="brand" href="#/predictor" aria-label="TBC Tournament Predictor home">
+        <span class="brand-mark" aria-hidden="true">TBC</span>
+        <span>
+          <strong>Tournament Predictor</strong>
+        </span>
+      </a>
+      <nav class="app-navigation" aria-label="Main navigation">
+        <button class="app-navigation-button active" type="button" data-app-view="tournament" aria-current="page">Tournament forecast</button>
+        <button class="app-navigation-button" type="button" data-app-view="duel">Custom matchup</button>
+      </nav>
+      <div class="database-status" id="databaseStatus">
+        <span class="status-dot" aria-hidden="true"></span>
+        Loading player records
+      </div>
+    </header>
+
+    <main class="workspace" id="tournamentWorkspace">
+      <aside class="setup-panel" aria-label="Prediction setup">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">New forecast</p>
+            <h1>Load a bracket</h1>
+          </div>
+          <button class="icon-button" id="clearButton" type="button" title="Clear forecast" aria-label="Clear forecast">&times;</button>
+        </div>
+
+        <form id="bracketForm" class="stack">
+          <label for="bracketUrl">Challonge tournament link</label>
+          <div class="input-action">
+            <input id="bracketUrl" type="url" placeholder="https://challonge.com/example" autocomplete="url">
+            <button class="secondary-button" id="loadButton" type="submit">Load</button>
+          </div>
+          <p class="field-note" id="loadStatus">The bracket can be unstarted, but its entrants must be visible.</p>
+        </form>
+
+        <div class="form-group">
+          <span class="label">Team format</span>
+          <div class="segmented-control" role="radiogroup" aria-label="Team format">
+            <label><input type="radio" name="format" value="1v1" checked><span>1v1</span></label>
+            <label><input type="radio" name="format" value="2v2"><span>2v2</span></label>
+            <label><input type="radio" name="format" value="3v3"><span>3v3</span></label>
+          </div>
+        </div>
+
+        <div class="form-group competition-type-control">
+          <label for="competitionType">Competition structure</label>
+          <select id="competitionType">
+            <option value="single-elimination">Single elimination</option>
+            <option value="double-elimination">Double elimination</option>
+            <option value="round-robin">Round robin</option>
+            <option value="swiss">Swiss</option>
+            <option value="free-for-all">Free for all</option>
+            <option value="leaderboard">Leaderboard</option>
+            <option value="two-stage">Two-stage tournament</option>
+            <option value="single-race">Single race</option>
+            <option value="time-trial">Time trial</option>
+            <option value="grand-prix">Grand Prix</option>
+          </select>
+          <p class="field-note" id="competitionNote">Winners advance through a knockout bracket.</p>
+        </div>
+
+        <section class="form-group series-settings" id="seriesSettings" hidden aria-label="Series lengths">
+          <div class="label-row">
+            <span class="label">Series by round</span>
+          </div>
+          <div class="series-controls" id="seriesControls"></div>
+        </section>
+
+        <div class="form-group entrants-group">
+          <div class="label-row">
+            <label for="entrantsInput">Entrants</label>
+            <span id="entrantCount">0 entries</span>
+          </div>
+          <textarea id="entrantsInput" rows="10" spellcheck="false" placeholder="One player or team per line&#10;&#10;fast_twenty/fast&#10;pepper2371/Pepper"></textarea>
+          <div class="resolution-summary" id="resolutionSummary" aria-live="polite"></div>
+        </div>
+
+        <fieldset class="form-group forecast-mode">
+          <legend>Prediction style</legend>
+          <div class="forecast-options" role="radiogroup" aria-label="Prediction style">
+            <label class="forecast-option">
+              <input type="radio" name="forecastMode" value="upsets">
+              <span>More upsets</span>
+            </label>
+            <label class="forecast-option">
+              <input type="radio" name="forecastMode" value="balanced" checked>
+              <span>Balanced</span>
+            </label>
+            <label class="forecast-option">
+              <input type="radio" name="forecastMode" value="most-likely">
+              <span>Most likely</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <button class="primary-button" id="predictButton" type="button" disabled>Run prediction</button>
+
+        <div class="recent-section" id="recentSection" hidden>
+          <p class="label">Recent brackets</p>
+          <div id="recentLinks" class="recent-links"></div>
+        </div>
+      </aside>
+
+      <section class="results-panel" id="resultsPanel" aria-live="polite">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-bracket" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><i></i>
+          </div>
+          <h2>Forecast the next tournament</h2>
+          <p>Load a Challonge link or paste the entrants. The model resolves old usernames, compares format-specific records, and simulates the bracket.</p>
+        </div>
+
+        <div id="predictionView" hidden>
+          <section class="prediction-header">
+            <div class="champion-summary">
+              <div class="champion-avatar-stack" id="championAvatars" aria-hidden="true"></div>
+              <div class="champion-copy">
+                <p class="eyebrow" id="predictionKicker">Projected winner</p>
+                <h2 id="championName">&mdash;</h2>
+                <p class="champion-detail" id="championDetail"></p>
+              </div>
+            </div>
+            <div class="prediction-outcome">
+              <div class="champion-odds">
+                <strong id="championOdds">0%</strong>
+                <span>title chance</span>
+              </div>
+              <div class="prediction-confidence" id="predictionConfidence">
+                <span class="confidence-badge" id="predictionConfidenceBadge">Confidence</span>
+                <small id="predictionConfidenceDetail"></small>
+              </div>
+            </div>
+          </section>
+
+          <nav class="view-tabs" aria-label="Prediction views">
+            <button class="tab-button active" type="button" data-view="bracket">Projected bracket</button>
+            <button class="tab-button" type="button" data-view="field">Field chances</button>
+            <button class="tab-button" id="backtestTab" type="button" data-view="backtest" hidden>Backtest</button>
+          </nav>
+
+          <section class="view-panel" id="bracketView">
+            <div class="bracket-toolbar">
+              <p id="bracketSummary"></p>
+              <div class="bracket-scale-control" role="group" aria-label="Bracket display size">
+                <button type="button" class="bracket-scale-button active" data-bracket-scale="auto" aria-pressed="true">Fit all</button>
+                <button type="button" class="bracket-scale-button" data-bracket-scale="compact" aria-pressed="false">Compact</button>
+                <button type="button" class="bracket-scale-button" data-bracket-scale="full" aria-pressed="false">Full size</button>
+              </div>
+            </div>
+            <div class="bracket-scroll" id="bracketScroll">
+              <div class="bracket-stage" id="bracketStage">
+                <div class="bracket-grid" id="bracketGrid"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="view-panel" id="fieldView" hidden>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Seed</th><th>Entrant</th><th>Known players</th><th>Rating</th><th>Title chance</th></tr></thead>
+                <tbody id="fieldTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="view-panel backtest-view" id="backtestView" hidden>
+            <header class="backtest-heading">
+              <div>
+                <p class="eyebrow">Completed bracket audit</p>
+                <h3>Historical accuracy and upset calibration</h3>
+              </div>
+              <p id="backtestScope"></p>
+            </header>
+            <div class="backtest-metrics" aria-label="Backtest summary">
+              <div><span>Prediction accuracy</span><strong id="backtestAccuracy">0%</strong><small id="backtestAccuracyDetail"></small></div>
+              <div><span>Observed upsets</span><strong id="backtestUpsets">0</strong><small id="backtestUpsetDetail"></small></div>
+              <div><span>Brier score</span><strong id="backtestBrier">0.000</strong><small>Lower is better</small></div>
+              <div><span>Average confidence</span><strong id="backtestConfidence">0%</strong><small id="backtestConfidenceDetail"></small></div>
+            </div>
+            <div class="backtest-grid">
+              <section>
+                <div class="backtest-section-heading"><h4>Favorite calibration</h4><p>Observed accuracy compared with what the model expected.</p></div>
+                <div class="table-wrap">
+                  <table class="backtest-table">
+                    <thead><tr><th>Favorite band</th><th>Matches</th><th>Expected</th><th>Observed</th><th>Upsets</th></tr></thead>
+                    <tbody id="backtestCalibrationBody"></tbody>
+                  </table>
+                </div>
+              </section>
+              <section>
+                <div class="backtest-section-heading"><h4>Match audit</h4><p>Actual winners are compared with the model probability.</p></div>
+                <div class="table-wrap backtest-match-wrap">
+                  <table class="backtest-table">
+                    <thead><tr><th>Round</th><th>Matchup</th><th>Actual winner</th><th>Winner chance</th><th>Confidence</th><th>Result</th></tr></thead>
+                    <tbody id="backtestMatchesBody"></tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+            <p class="backtest-note">This is a retrospective check using the current rating model. It measures completed matches objectively, but ratings may include results recorded after the tournament.</p>
+          </section>
+
+        </div>
+      </section>
+    </main>
+
+    <main class="duel-workspace" id="duelWorkspace" hidden>
+      <section class="duel-page-heading">
+        <div class="duel-page-heading-inner">
+          <div>
+            <p class="eyebrow">Player database</p>
+            <h1 id="duelPageTitle">Custom 1v1</h1>
+          </div>
+          <div class="duel-page-heading-actions">
+            <p id="duelPageDescription">Format-aware predictions built from current form, career evidence, and direct matchup history.</p>
+            <button class="duel-reset-button" id="duelResetButton" type="button" title="Reset selected players" disabled>
+              <span aria-hidden="true">&#8634;</span>
+              <span>Reset players</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="duel-builder-band" aria-label="Custom matchup setup">
+        <div class="duel-settings-row">
+          <fieldset class="duel-format-picker">
+            <legend>Match format</legend>
+            <div class="duel-format-options" role="radiogroup" aria-label="Custom matchup team size">
+              <label><input type="radio" name="duelFormat" value="1v1" checked><span>1v1</span></label>
+              <label><input type="radio" name="duelFormat" value="2v2"><span>2v2</span></label>
+              <label><input type="radio" name="duelFormat" value="3v3"><span>3v3</span></label>
+            </div>
+          </fieldset>
+          <fieldset class="duel-series-picker">
+            <legend>Series</legend>
+            <div class="duel-series-options" role="radiogroup" aria-label="Custom matchup series length">
+              <label><input type="radio" name="duelBestOf" value="1"><span>BO1</span></label>
+              <label><input type="radio" name="duelBestOf" value="3" checked><span>BO3</span></label>
+              <label><input type="radio" name="duelBestOf" value="5"><span>BO5</span></label>
+              <label><input type="radio" name="duelBestOf" value="7"><span>BO7</span></label>
+            </div>
+          </fieldset>
+        </div>
+
+        <div class="duel-builder">
+          <section class="duel-team-builder" aria-labelledby="duelTeamLabelA">
+            <div class="duel-team-builder-heading"><span id="duelTeamLabelA">Player one</span><small id="duelTeamCountA">0/1</small></div>
+            <div class="team-player-inputs" id="duelTeamAInputs"></div>
+          </section>
+
+          <button class="swap-player-button" id="duelSwapButton" type="button" title="Swap sides" aria-label="Swap sides">&#8644;</button>
+
+          <section class="duel-team-builder" aria-labelledby="duelTeamLabelB">
+            <div class="duel-team-builder-heading"><span id="duelTeamLabelB">Player two</span><small id="duelTeamCountB">0/1</small></div>
+            <div class="team-player-inputs" id="duelTeamBInputs"></div>
+          </section>
+        </div>
+        <p class="duel-builder-status" id="duelBuilderStatus" aria-live="polite">Choose both players from the database.</p>
+      </section>
+
+      <section class="duel-content">
+        <div class="duel-empty" id="duelEmptyState">
+          <div class="duel-empty-versus" aria-hidden="true"><span id="duelEmptyA">P1</span><strong>VS</strong><span id="duelEmptyB">P2</span></div>
+          <h2 id="duelEmptyTitle">Build a head-to-head</h2>
+          <p>Every current or old username resolves through the same Roblox user identity.</p>
+        </div>
+
+        <div class="duel-results" id="duelResults" hidden>
+          <section class="duel-scoreboard" aria-label="Predicted matchup result">
+            <div class="duel-contender duel-contender-a">
+              <div class="player-avatar-stack" id="duelAvatarsA" aria-hidden="true"></div>
+              <div>
+                <p id="duelSideLabelA">Player one</p>
+                <h2 id="duelNameA"></h2>
+                <span id="duelMetaA"></span>
+              </div>
+              <strong id="duelChanceA"></strong>
+            </div>
+
+            <div class="duel-verdict">
+              <span id="duelSeriesLabel">BO3 forecast</span>
+              <strong id="duelScore">2 - 0</strong>
+              <p id="duelWinner"></p>
+              <span class="confidence-badge duel-confidence" id="duelConfidence">Confidence</span>
+              <button class="simulate-button" id="duelSimulateButton" type="button">Simulate series</button>
+            </div>
+
+            <div class="duel-contender duel-contender-b">
+              <strong id="duelChanceB"></strong>
+              <div>
+                <p id="duelSideLabelB">Player two</p>
+                <h2 id="duelNameB"></h2>
+                <span id="duelMetaB"></span>
+              </div>
+              <div class="player-avatar-stack" id="duelAvatarsB" aria-hidden="true"></div>
+            </div>
+
+            <div class="duel-probability-track" aria-hidden="true">
+              <span id="duelProbabilityA"></span>
+              <span id="duelProbabilityB"></span>
+            </div>
+            <p class="duel-game-chance" id="duelGameChance"></p>
+          </section>
+
+          <section class="duel-history-band" id="duelHistoryBand">
+            <div>
+              <span class="duel-section-label">Recorded matchup history</span>
+              <strong id="duelHistoryScore"></strong>
+            </div>
+            <p id="duelHistoryDetail"></p>
+          </section>
+
+          <section class="duel-profile-grid" aria-label="Roster profiles">
+            <article class="duel-profile" id="duelProfileA">
+              <header><span class="duel-section-label" id="duelProfileLabelA">Player profile</span><strong id="duelProfileNameA"></strong></header>
+              <div class="duel-roster-profile-list" id="duelRosterProfileA"></div>
+            </article>
+            <article class="duel-profile" id="duelProfileB">
+              <header><span class="duel-section-label" id="duelProfileLabelB">Player profile</span><strong id="duelProfileNameB"></strong></header>
+              <div class="duel-roster-profile-list" id="duelRosterProfileB"></div>
+            </article>
+          </section>
+
+          <section class="duel-comparison">
+            <div class="duel-comparison-heading">
+              <div>
+                <span class="duel-section-label" id="duelEvidenceLabel">1v1 evidence</span>
+                <h2>Stat comparison</h2>
+              </div>
+              <p>Highlighted values provide the stronger recorded evidence for that row.</p>
+            </div>
+            <div class="table-wrap">
+              <table class="duel-comparison-table">
+                <thead><tr><th id="duelTablePlayerA">Player one</th><th>Metric</th><th id="duelTablePlayerB">Player two</th></tr></thead>
+                <tbody id="duelComparisonBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <p class="duel-model-note" id="duelModelNote"></p>
+        </div>
+      </section>
+    </main>
+
+    <script src="./community-tiers.js?v=tbc2-tier-2" defer></script>
+    <script src="./ranking-classes.js?v=hybrid-elo-classes-1" defer></script>
+    <script src="./competition-core.js?v=all-formats-1" defer></script>
+    <script src="./analysis-core.js?v=confidence-backtest-1" defer></script>
+    <script src="./rating-core.js?v=evidence-confidence-2" defer></script>
+    <script src="./duel-core.js?v=custom-teams-1" defer></script>
+    <script src="./avatar-service.js?v=roblox-avatars-4" defer></script>
+    <script src="./app.js?v=confidence-backtest-2" defer></script>
+  </body>
+</html>
