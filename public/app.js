@@ -53,8 +53,6 @@ const elements = {
   seriesControls: document.querySelector("#seriesControls"),
   predictButton: document.querySelector("#predictButton"),
   clearButton: document.querySelector("#clearButton"),
-  recentSection: document.querySelector("#recentSection"),
-  recentLinks: document.querySelector("#recentLinks"),
   emptyState: document.querySelector("#emptyState"),
   predictionView: document.querySelector("#predictionView"),
   predictionKicker: document.querySelector("#predictionKicker"),
@@ -1821,35 +1819,11 @@ async function loadBracket(url) {
     elements.entrantsInput.value = result.entrants.join("\n");
     parseEntrants({ preserveExact: true });
     setLoadStatus(`Loaded ${result.entrants.length} entrants and detected ${competitionLabel().toLowerCase()} from ${result.slug} as ${state.format}.`, "success");
-    saveRecent(result.base);
   } catch (error) {
     setLoadStatus(`${error.message} You can still paste the entrants below.`, "error");
   } finally {
     elements.loadButton.disabled = false;
     elements.loadButton.textContent = "Load";
-  }
-}
-
-function saveRecent(url) {
-  if (!url) return;
-  const old = JSON.parse(localStorage.getItem("tbc-predictor-recents") || "[]");
-  const recent = [url, ...old.filter((item) => item !== url)].slice(0, 5);
-  localStorage.setItem("tbc-predictor-recents", JSON.stringify(recent));
-  renderRecent();
-}
-
-function renderRecent() {
-  const recent = JSON.parse(localStorage.getItem("tbc-predictor-recents") || "[]");
-  elements.recentLinks.replaceChildren();
-  elements.recentSection.hidden = recent.length === 0;
-  for (const url of recent) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "recent-link";
-    button.textContent = url.replace(/^https?:\/\/(www\.)?challonge\.com\//, "");
-    button.title = url;
-    button.addEventListener("click", () => loadBracket(url));
-    elements.recentLinks.append(button);
   }
 }
 
@@ -2655,7 +2629,11 @@ function applyAppRoute() {
 }
 
 async function initialize() {
-  renderRecent();
+  try {
+    localStorage.removeItem("tbc-predictor-recents");
+  } catch {
+    // The predictor works without browser storage.
+  }
   try {
     let result = null;
     const localServer = ["127.0.0.1", "localhost"].includes(window.location.hostname);

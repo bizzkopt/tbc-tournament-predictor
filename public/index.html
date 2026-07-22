@@ -6,7 +6,7 @@
     <meta name="description" content="Predict TBC tournament outcomes from a Challonge bracket and historical player records.">
     <title>TBC Tournament Predictor</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23ee5f38'/%3E%3Ctext x='32' y='39' text-anchor='middle' font-family='Arial' font-size='18' font-weight='700' fill='white'%3ETBC%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="./styles.css?v=header-cleanup-1">
+    <link rel="stylesheet" href="./styles.css?v=recent-cleanup-1">
   </head>
   <body>
     <header class="app-header">
@@ -36,10 +36,10 @@
           <button class="icon-button" id="clearButton" type="button" title="Clear forecast" aria-label="Clear forecast">&times;</button>
         </div>
 
-        <form id="bracketForm" class="stack">
+        <form id="bracketForm" class="stack" autocomplete="off">
           <label for="bracketUrl">Challonge tournament link</label>
           <div class="input-action">
-            <input id="bracketUrl" type="url" placeholder="https://challonge.com/example" autocomplete="url">
+            <input id="bracketUrl" type="url" placeholder="https://challonge.com/example" autocomplete="off">
             <button class="secondary-button" id="loadButton" type="submit">Load</button>
           </div>
           <p class="field-note" id="loadStatus">The bracket can be unstarted, but its entrants must be visible.</p>
@@ -107,10 +107,6 @@
 
         <button class="primary-button" id="predictButton" type="button" disabled>Run prediction</button>
 
-        <div class="recent-section" id="recentSection" hidden>
-          <p class="label">Recent brackets</p>
-          <div id="recentLinks" class="recent-links"></div>
-        </div>
       </aside>
 
       <section class="results-panel" id="resultsPanel" aria-live="polite">
@@ -360,7 +356,7 @@
     <script src="./analysis-core.js?v=confidence-backtest-1" defer></script>
     <script src="./rating-core.js?v=evidence-confidence-2" defer></script>
     <script src="./duel-core.js?v=custom-teams-1" defer></script>
-    <script src="./avatar-service.js?v=roblox-avatars-4" defer></script>
-    <script src="./app.js?v=confidence-backtest-2" defer></script>
+    <script src="./avatar-service.js?v=roblox-avatars-5" defer></script>
+    <script src="./app.js?v=recent-cleanup-1" defer></script>
   </body>
 </html>
