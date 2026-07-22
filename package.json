@@ -1,0 +1,14 @@
+{
+  "name": "tbc-tournament-predictor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Predict Challonge tournament outcomes from the cleaned TBC leaderboard.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:data": "node scripts/build-player-data.js && node scripts/build-head-to-head.js",
+    "start": "node server.js",
+    "test": "node --test test/server.test.js test/head-to-head.test.js test/rating-core.test.js test/community-tiers.test.js test/ranking-classes.test.js test/competition-core.test.js test/duel-core.test.js test/avatar-service.test.js test/analysis-core.test.js"
+  }
+}
