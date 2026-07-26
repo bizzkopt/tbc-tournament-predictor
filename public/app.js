@@ -15,6 +15,8 @@ const state = {
   sourceUrl: "",
   exactRounds: null,
   headToHead: new Map(),
+  headToHeadEvents: [],
+  historicalHeadToHead: new Map(),
   overrides: new Map(),
   savedScenarios: [],
   explanationMatches: [],
@@ -24,6 +26,15 @@ const state = {
     rosters: new Map(),
     pairCount: 0,
   },
+  teamSynergyEvents: [],
+  historicalTeamSynergy: {
+    pairs: new Map(),
+    rosters: new Map(),
+    pairCount: 0,
+  },
+  tournamentHistory: new Map(),
+  historicalContext: null,
+  historicalPlayerCache: new Map(),
   seriesLengths: [],
   chanceCache: new Map(),
   backtest: null,
@@ -243,6 +254,40 @@ function buildAliasIndex(players) {
   state.aliases = [...map.keys()].filter((name) => name.length >= 4).sort((a, b) => b.length - a.length);
 }
 
+function activateHistoricalContext(sourceUrl) {
+  const Historical = globalThis.TbcHistoricalCore;
+  const slug = Historical?.tournamentSlug(sourceUrl);
+  const context = slug ? state.tournamentHistory.get(slug) || null : null;
+  state.historicalContext = context;
+  state.historicalPlayerCache.clear();
+  state.chanceCache.clear();
+  state.historicalHeadToHead = context
+    ? Historical.headToHeadRecords(state.headToHeadEvents, context)
+    : new Map();
+  state.historicalTeamSynergy = context
+    ? Historical.teamSynergyRecords(state.teamSynergyEvents, context)
+    : { pairs: new Map(), rosters: new Map(), pairCount: 0 };
+  return context;
+}
+
+function predictionPlayer(player) {
+  if (!player || !state.historicalContext || state.activeView !== "tournament") return player;
+  const identity = playerIdentityKey(player);
+  if (state.historicalPlayerCache.has(identity)) return state.historicalPlayerCache.get(identity);
+  const snapshot = globalThis.TbcHistoricalCore.playerSnapshot(player, state.historicalContext);
+  const classify = globalThis.TbcRankingClasses?.classForRating;
+  snapshot.rankingClass = typeof classify === "function"
+    ? classify(snapshot.hybridRating, snapshot.hybridStatus)
+    : null;
+  state.historicalPlayerCache.set(identity, snapshot);
+  return snapshot;
+}
+
+function historicalModeLabel() {
+  if (!state.historicalContext) return "";
+  return `Historical mode: evidence frozen before ${displayDate(state.historicalContext.date)}`;
+}
+
 function applyCommunityTiers() {
   const tiers = Array.isArray(globalThis.TbcCommunityTiers) ? globalThis.TbcCommunityTiers : [];
   const applied = new Set();
@@ -383,13 +428,15 @@ function resolveEntrant(raw, seed) {
     players.push(player);
   };
 
-  for (const segment of segments) addPlayer(resolveName(segment));
+  for (const segment of segments) addPlayer(predictionPlayer(resolveName(segment)));
 
   if (players.length < expected && expected > 1) {
     const normalizedRaw = `_${normalizeName(raw)}_`;
     for (const alias of state.aliases) {
       if (players.length >= expected) break;
-      if (normalizedRaw.includes(`_${alias}_`) || normalizedRaw.includes(alias)) addPlayer(state.aliasMap.get(alias));
+      if (normalizedRaw.includes(`_${alias}_`) || normalizedRaw.includes(alias)) {
+        addPlayer(predictionPlayer(state.aliasMap.get(alias)));
+      }
     }
   }
 
@@ -455,7 +502,13 @@ function predictionRandom() {
 }
 
 function basePlayerRating(player, format = state.format) {
-  return globalThis.TbcRatingCore.playerRating(player, { format });
+  const historicalNow = player?.historicalAsOf
+    ? Date.parse(`${player.historicalAsOf}T00:00:00Z`)
+    : undefined;
+  return globalThis.TbcRatingCore.playerRating(player, {
+    format,
+    ...(Number.isFinite(historicalNow) ? { now: historicalNow } : {}),
+  });
 }
 
 function overrideAdjustment(player) {
@@ -654,9 +707,12 @@ function renderOverrideControls() {
 }
 
 function teammateSynergyForPlayers(players, format = state.format) {
+  const records = state.historicalContext && state.activeView === "tournament"
+    ? state.historicalTeamSynergy
+    : state.teamSynergy;
   return globalThis.TbcDuelCore.teamSynergy({
-    pairRecords: state.teamSynergy.pairs,
-    rosterRecords: state.teamSynergy.rosters,
+    pairRecords: records.pairs,
+    rosterRecords: records.rosters,
     memberKeys: (players || []).map(playerIdentityKey).filter(Boolean),
     format,
   });
@@ -670,6 +726,9 @@ function displaySynergy(synergy) {
 }
 
 function headToHeadRecord(a, b) {
+  const records = state.historicalContext && state.activeView === "tournament"
+    ? state.historicalHeadToHead
+    : state.headToHead;
   const total = { aWins: 0, bWins: 0, matches: 0 };
   for (const playerA of a?.players || []) {
     for (const playerB of b?.players || []) {
@@ -677,7 +736,7 @@ function headToHeadRecord(a, b) {
       const keyB = playerIdentityKey(playerB);
       if (!keyA || !keyB || keyA === keyB) continue;
       const pairKey = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
-      const record = state.headToHead.get(pairKey);
+      const record = records.get(pairKey);
       if (!record) continue;
       if (keyA < keyB) {
         total.aWins += record.aWins;
@@ -2759,6 +2818,7 @@ function restoreSavedScenario(scenario) {
   if (!scenario?.setup) return;
   const setup = scenario.setup;
   state.sourceUrl = String(setup.sourceUrl || "");
+  activateHistoricalContext(state.sourceUrl);
   elements.bracketUrl.value = String(setup.bracketUrl || setup.sourceUrl || "");
   setFormat(setup.format || "1v1");
   setCompetitionType(setup.competitionType || "single-elimination");
@@ -2848,7 +2908,7 @@ function runPrediction({ scrollToResults = true, seed = null } = {}) {
   setConfidenceBadge(elements.predictionConfidenceBadge, confidence);
   elements.predictionConfidenceDetail.textContent = `${confidence.score}/100 | ${confidence.reasons[0]}`;
   elements.predictionKicker.textContent = backtest.total
-    ? `${state.format} ${competitionLabel()} bracket review and forecast`
+    ? `${state.format} ${competitionLabel()} ${state.historicalContext ? "historical " : ""}bracket review and forecast`
     : `${state.format} ${competitionLabel()} ${mostLikelyPath ? "most likely winner" : "sampled winner"}`;
   const hasLoadedStructure = state.exactRounds?.length || state.competitionData?.rounds?.length;
   const bracketMode = hasLoadedStructure ? "Challonge structure" : "generated structure";
@@ -2885,6 +2945,7 @@ function runPrediction({ scrollToResults = true, seed = null } = {}) {
   if (backtest.total) elements.bracketTab.textContent = "Bracket review";
   elements.bracketSummary.textContent = `${state.entrants.length} entrants · ${knownPlayers} matched players · ${competitionLabel()} · ${bracketMode} · ${seriesSummary} · ${forecastSummary}`;
   if (backtest.total) elements.bracketSummary.textContent += ` · ${backtest.total} completed matches audited`;
+  if (state.historicalContext) elements.bracketSummary.textContent += ` · ${historicalModeLabel()}`;
   elements.emptyState.hidden = true;
   elements.predictionView.hidden = false;
   renderBracket(projected);
@@ -2917,6 +2978,7 @@ async function loadBracket(url) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not load bracket");
     state.sourceUrl = result.base;
+    const historicalContext = activateHistoricalContext(result.base);
     setCompetitionType(result.competitionType || "single-elimination", { preserveData: true });
     state.competitionData = result.competition || null;
     state.exactRounds = state.competitionType === "single-elimination" && result.rounds?.length ? result.rounds : null;
@@ -2927,7 +2989,8 @@ async function loadBracket(url) {
     elements.bracketUrl.value = result.base;
     elements.entrantsInput.value = result.entrants.join("\n");
     parseEntrants({ preserveExact: true });
-    setLoadStatus(`Loaded ${result.entrants.length} entrants and detected ${competitionLabel().toLowerCase()} from ${result.slug} as ${state.format}.`, "success");
+    const historicalNotice = historicalContext ? ` ${historicalModeLabel()}.` : "";
+    setLoadStatus(`Loaded ${result.entrants.length} entrants and detected ${competitionLabel().toLowerCase()} from ${result.slug} as ${state.format}.${historicalNotice}`, "success");
     return true;
   } catch (error) {
     setLoadStatus(`${error.message} You can still paste the entrants below.`, "error");
@@ -2941,6 +3004,7 @@ async function loadBracket(url) {
 function clearForecast() {
   if (state.spectatorMode) void exitSpectatorMode();
   state.sourceUrl = "";
+  activateHistoricalContext("");
   state.backtest = null;
   state.share.tournament = null;
   state.explanationMatches = [];
@@ -3777,6 +3841,7 @@ async function applyTournamentShareRoute(route) {
     if (!loaded) return;
   } else if (sharedEntrants) {
     state.sourceUrl = "";
+    activateHistoricalContext("");
     elements.bracketUrl.value = "";
     elements.entrantsInput.value = sharedEntrants;
     setCompetitionType(params.get("type") || "single-elimination");
@@ -3888,13 +3953,18 @@ async function initialize() {
         result = null;
       }
     }
-    if (!result?.players?.some((player) => player.tbc2 && player.last365 && Number.isFinite(player.hybridRating))) {
+    if (!result?.players?.some((player) =>
+      player.tbc2
+      && player.last365
+      && Number.isFinite(player.hybridRating)
+      && player.history?.some((appearance) => appearance.ratingBefore))) {
       const dataResponse = await fetch("./player-data.json?v=new-database-2");
       result = await dataResponse.json();
       if (!dataResponse.ok) throw new Error(result.error || "Could not load current-form player records");
     }
     state.players = result.players;
     buildAliasIndex(state.players);
+    state.tournamentHistory = globalThis.TbcHistoricalCore.buildTournamentIndex(state.players);
     loadOverrides();
     loadSavedScenarios();
     renderSavedScenarios();
@@ -3902,9 +3972,13 @@ async function initialize() {
     try {
       const historyResponse = await fetch("./head-to-head.json?v=new-database-2");
       const history = await historyResponse.json();
-      if (historyResponse.ok) state.headToHead = new Map(Object.entries(history.records || {}));
+      if (historyResponse.ok) {
+        state.headToHead = new Map(Object.entries(history.records || {}));
+        state.headToHeadEvents = Array.isArray(history.events) ? history.events : [];
+      }
     } catch {
       state.headToHead = new Map();
+      state.headToHeadEvents = [];
     }
     try {
       const synergyResponse = await fetch("./team-synergy.json?v=new-database-2");
@@ -3915,9 +3989,11 @@ async function initialize() {
           rosters: new Map(Object.entries(synergy.rosters || {})),
           pairCount: Number(synergy.pairCount) || 0,
         };
+        state.teamSynergyEvents = Array.isArray(synergy.events) ? synergy.events : [];
       }
     } catch {
       state.teamSynergy = { pairs: new Map(), rosters: new Map(), pairCount: 0 };
+      state.teamSynergyEvents = [];
     }
     elements.databaseStatus.classList.add("ready");
     const recordCount = Number(result.count || state.players.length);

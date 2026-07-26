@@ -6,7 +6,7 @@
     <meta name="description" content="Browse the Tower Battles tournament archive and predict upcoming TBC brackets.">
     <title>TBC Stats</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23ee5f38'/%3E%3Ctext x='32' y='39' text-anchor='middle' font-family='Arial' font-size='18' font-weight='700' fill='white'%3ETBC%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="./styles.css?v=archive-insights-2">
+  <link rel="stylesheet" href="./styles.css?v=archive-insights-9">
   </head>
   <body>
     <header class="app-header">
@@ -107,7 +107,13 @@
             <p class="archive-kicker">Roblox identities</p>
             <h1>Players</h1>
           </div>
-          <span class="archive-result-count" id="playersResultCount"></span>
+          <div class="archive-page-actions">
+            <span class="archive-result-count" id="playersResultCount"></span>
+            <div class="archive-export-actions" aria-label="Export filtered leaderboard">
+              <button type="button" data-export-kind="players" data-export-format="csv">CSV</button>
+              <button type="button" data-export-kind="players" data-export-format="json">JSON</button>
+            </div>
+          </div>
         </header>
         <div class="archive-filter-bar">
           <label class="archive-search-field">
@@ -120,7 +126,7 @@
         <div class="archive-column-controls" id="playerSortControls" aria-label="Sort player table">
           <span>Sort by</span>
           <button type="button" class="active" data-player-sort="wins">Wins</button>
-          <button type="button" data-player-sort="bestStreak">Best streak</button>
+          <button type="button" data-player-sort="bestStreak">Tourney win streak</button>
           <button type="button" data-player-sort="finals">Finals</button>
           <button type="button" data-player-sort="finalWins">Final W</button>
           <button type="button" data-player-sort="finalLosses">Final L</button>
@@ -136,14 +142,14 @@
             <span aria-hidden="true">&darr;</span>
           </button>
         </div>
-        <div class="archive-table-wrap archive-player-table-wrap">
+        <div class="archive-table-wrap archive-player-table-wrap" id="playersTableWrap">
           <table class="archive-table archive-player-table">
             <thead id="playersTableHead">
               <tr>
                 <th>#</th>
                 <th>Player</th>
                 <th><button type="button" data-player-sort="wins">Wins</button></th>
-                <th><button type="button" data-player-sort="bestStreak">Best streak</button></th>
+                <th><button type="button" data-player-sort="bestStreak">Tourney win streak</button></th>
                 <th><button type="button" data-player-sort="finals">Finals</button></th>
                 <th><button type="button" data-player-sort="finalWins">Final W</button></th>
                 <th><button type="button" data-player-sort="finalLosses">Final L</button></th>
@@ -160,11 +166,7 @@
             <tbody id="playersTableBody"></tbody>
           </table>
         </div>
-        <nav class="archive-pagination" aria-label="Player table pages">
-          <button id="playersPreviousPage" type="button">Previous</button>
-          <span id="playersPageStatus"></span>
-          <button id="playersNextPage" type="button">Next</button>
-        </nav>
+        <p class="archive-infinite-status" id="playersLoadStatus" aria-live="polite"></p>
       </section>
 
       <section class="archive-page" id="archivePlayerPage" data-archive-page="player" hidden>
@@ -178,19 +180,17 @@
             <p class="archive-kicker">Head-to-head analysis</p>
             <h1>Compare players</h1>
           </div>
+          <div class="archive-export-actions" aria-label="Export comparison">
+            <button type="button" data-export-kind="compare" data-export-format="csv">CSV</button>
+            <button type="button" data-export-kind="compare" data-export-format="json">JSON</button>
+          </div>
         </header>
         <section class="compare-picker" aria-label="Choose players to compare">
-          <label>
-            <span>Player one</span>
-            <input id="comparePlayerA" type="search" list="comparePlayerOptions" placeholder="Roblox username" autocomplete="off">
-          </label>
-          <button class="compare-swap-button" id="compareSwapButton" type="button" title="Swap players" aria-label="Swap players">&#8646;</button>
-          <label>
-            <span>Player two</span>
-            <input id="comparePlayerB" type="search" list="comparePlayerOptions" placeholder="Roblox username" autocomplete="off">
-          </label>
-          <button class="compare-run-button" id="compareRunButton" type="button">Compare</button>
-          <datalist id="comparePlayerOptions"></datalist>
+          <div class="compare-player-fields" id="comparePlayerFields"></div>
+          <div class="compare-picker-actions">
+            <button class="compare-add-button" id="compareAddPlayerButton" type="button">+ Add player</button>
+            <button class="compare-run-button" id="compareRunButton" type="button">Compare players</button>
+          </div>
         </section>
         <p class="compare-status" id="compareStatus" aria-live="polite"></p>
         <div id="compareResults"></div>
@@ -597,10 +597,11 @@
     <script src="./competition-core.js?v=all-formats-1" defer></script>
     <script src="./analysis-core.js?v=confidence-backtest-1" defer></script>
     <script src="./rating-core.js?v=private-tools-1" defer></script>
+    <script src="./historical-core.js?v=time-accurate-1" defer></script>
     <script src="./duel-core.js?v=team-synergy-1" defer></script>
     <script src="./avatar-service.js?v=roblox-avatars-6" defer></script>
     <script src="./archive-insights.js?v=archive-insights-1" defer></script>
-    <script src="./archive-app.js?v=archive-insights-3" defer></script>
+  <script src="./archive-app.js?v=archive-insights-8" defer></script>
     <script src="./app.js?v=private-tools-1" defer></script>
   </body>
 </html>

@@ -8,13 +8,19 @@
     year: "numeric",
     timeZone: "UTC",
   });
-  const PAGE_SIZE = 50;
+  const PLAYER_BATCH_SIZE = 50;
+  const COMPARE_SUGGESTION_BATCH = 30;
   const state = {
     data: null,
     route: "/home",
-    playerPage: 1,
+    playerRows: [],
+    playerVisibleCount: 0,
     playerSort: "wins",
     playerSortDirection: "desc",
+    compareRankedPlayers: [],
+    compareWinRanks: new Map(),
+    compareFieldSerial: 0,
+    comparePlayers: [],
   };
 
   const elements = {
@@ -45,21 +51,19 @@
     playersSortDirection: document.querySelector("#playersSortDirection"),
     playersTableHead: document.querySelector("#playersTableHead"),
     playersTableBody: document.querySelector("#playersTableBody"),
-    playersPreviousPage: document.querySelector("#playersPreviousPage"),
-    playersNextPage: document.querySelector("#playersNextPage"),
-    playersPageStatus: document.querySelector("#playersPageStatus"),
+    playersTableWrap: document.querySelector("#playersTableWrap"),
+    playersLoadStatus: document.querySelector("#playersLoadStatus"),
     playerProfile: document.querySelector("#playerProfile"),
     eventProfile: document.querySelector("#eventProfile"),
-    comparePlayerA: document.querySelector("#comparePlayerA"),
-    comparePlayerB: document.querySelector("#comparePlayerB"),
-    comparePlayerOptions: document.querySelector("#comparePlayerOptions"),
-    compareSwapButton: document.querySelector("#compareSwapButton"),
+    comparePlayerFields: document.querySelector("#comparePlayerFields"),
+    compareAddPlayerButton: document.querySelector("#compareAddPlayerButton"),
     compareRunButton: document.querySelector("#compareRunButton"),
     compareStatus: document.querySelector("#compareStatus"),
     compareResults: document.querySelector("#compareResults"),
     globalSearch: document.querySelector("#globalSearch"),
     globalSearchResults: document.querySelector("#globalSearchResults"),
   };
+  const compareSuggestionMatches = new WeakMap();
 
   function escapeHtml(value) {
     return String(value ?? "")
@@ -82,6 +86,57 @@
   function fixed(value, digits = 1, fallback = "—") {
     const number = Number(value);
     return Number.isFinite(number) ? number.toFixed(digits) : fallback;
+  }
+
+  function csvCell(value) {
+    const text = value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  function recordsToCsv(records) {
+    if (!records.length) return "";
+    const columns = [...new Set(records.flatMap((record) => Object.keys(record)))];
+    return [
+      columns.map(csvCell).join(","),
+      ...records.map((record) => columns.map((column) => csvCell(record[column])).join(",")),
+    ].join("\r\n");
+  }
+
+  function safeFilename(value) {
+    return String(value || "tbc-export")
+      .trim()
+      .replace(/[^a-z0-9_-]+/gi, "-")
+      .replace(/^-+|-+$/g, "")
+      .toLowerCase() || "tbc-export";
+  }
+
+  function downloadText(filename, text, type) {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  function exportPayload(filename, format, jsonValue, csvRecords) {
+    if (format === "json") {
+      downloadText(`${safeFilename(filename)}.json`, JSON.stringify(jsonValue, null, 2), "application/json;charset=utf-8");
+      return;
+    }
+    downloadText(`${safeFilename(filename)}.csv`, recordsToCsv(csvRecords), "text/csv;charset=utf-8");
+  }
+
+  function exportActionsMarkup(kind, label) {
+    return `
+      <div class="archive-export-actions" aria-label="Export ${escapeHtml(label)}">
+        <button type="button" data-export-kind="${escapeHtml(kind)}" data-export-format="csv">CSV</button>
+        <button type="button" data-export-kind="${escapeHtml(kind)}" data-export-format="json">JSON</button>
+      </div>
+    `;
   }
 
   function playerInitials(player) {
@@ -159,13 +214,20 @@
     return `<span class="archive-unresolved">${escapeHtml(winner.entry || winner.unresolved?.join(" & ") || "Unresolved winner")}</span>`;
   }
 
-  function eventBracketBadges(event) {
-    return event.brackets.map((bracket) => badge(bracket.label)).join("");
-  }
-
   function strengthBadge(strength) {
     if (!strength || !Number.isFinite(Number(strength.score))) return "";
     return `<span class="archive-badge strength" title="Field strength uses average Elo, top-quarter depth, field size, format-specific ratings, and identity coverage">Strength ${escapeHtml(strength.score)} · ${escapeHtml(strength.label)}</span>`;
+  }
+
+  function eventBracketStrengthBadges(event) {
+    return event.brackets.map((bracket) => {
+      if (!bracket.strength || !Number.isFinite(Number(bracket.strength.score))) return badge(bracket.label);
+      return `<span class="archive-badge strength" title="This bracket's field strength uses average Elo, top-quarter depth, field size, format-specific ratings, and identity coverage">${escapeHtml(bracket.label)} &middot; Strength ${escapeHtml(bracket.strength.score)} &middot; ${escapeHtml(bracket.strength.label)}</span>`;
+    }).join("");
+  }
+
+  function strongestBracketScore(event) {
+    return Math.max(0, ...event.brackets.map((bracket) => finiteNumber(bracket.strength?.score)));
   }
 
   function topPlayers() {
@@ -196,7 +258,7 @@
       <article class="latest-event">
         <p>${escapeHtml(formatDateSpan(event))}</p>
         <a href="#/event/${encodeURIComponent(event.id)}">${escapeHtml(event.title)}</a>
-        <div class="archive-badges">${strengthBadge(event.strength)}${eventBracketBadges(event)}</div>
+        <div class="archive-badges">${eventBracketStrengthBadges(event)}</div>
       </article>
     `).join("");
     void hydrateAvatars(document.querySelector("#archiveHomePage"));
@@ -239,7 +301,7 @@
     const filtered = state.data.events.filter(eventMatchesFilters);
     if (elements.eventsSort.value === "strength") {
       filtered.sort((left, right) =>
-        finiteNumber(right.strength?.score) - finiteNumber(left.strength?.score)
+        strongestBracketScore(right) - strongestBracketScore(left)
         || right.dateEnd.localeCompare(left.dateEnd));
     }
     elements.eventsResultCount.textContent = `${numberFormat.format(filtered.length)} of ${numberFormat.format(state.data.events.length)} events`;
@@ -250,7 +312,7 @@
             <p>${escapeHtml(formatDateSpan(event))} · ${escapeHtml(eraLabel(event.tbcVersion))}</p>
             <h2><a href="#/event/${encodeURIComponent(event.id)}">${escapeHtml(event.title)}</a></h2>
           </div>
-          <div class="archive-badges">${strengthBadge(event.strength)}${eventBracketBadges(event)}</div>
+          <div class="archive-badges">${eventBracketStrengthBadges(event)}</div>
         </header>
         <div class="event-winner-list">${eventWinnerRows(event)}</div>
       </article>
@@ -281,6 +343,18 @@
     };
   }
 
+  function tournamentWinStreak(appearances) {
+    let current = 0;
+    let best = 0;
+    const chronological = [...appearances].sort((left, right) =>
+      left.date.localeCompare(right.date) || left.url.localeCompare(right.url));
+    chronological.forEach((appearance) => {
+      current = appearance.won ? current + 1 : 0;
+      best = Math.max(best, current);
+    });
+    return best;
+  }
+
   function selectedPlayerStats(player) {
     const era = elements.playersEra.value;
     const size = elements.playersTeamSize.value;
@@ -308,7 +382,7 @@
       matchLosses: all.match.losses,
       matchWinRate: totalMatches ? Math.round((all.match.wins / totalMatches) * 1000) / 10 : 0,
       entries: all.played,
-      bestStreak: player.bestStreak,
+      bestStreak: tournamentWinStreak(appearances),
       rating: player.rating,
       peakRating: player.peakRating,
       lastSeen: appearances[0]?.date || "",
@@ -344,19 +418,12 @@
     return result;
   }
 
-  function renderPlayers() {
-    if (!state.data) return;
-    const filtered = filteredPlayers();
-    const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-    state.playerPage = Math.min(state.playerPage, pageCount);
-    const offset = (state.playerPage - 1) * PAGE_SIZE;
-    const visible = filtered.slice(offset, offset + PAGE_SIZE);
-    elements.playersResultCount.textContent = `${numberFormat.format(filtered.length)} players`;
-    elements.playersTableBody.innerHTML = visible.length ? visible.map(({ player, stats }, index) => `
+  function playerRowsMarkup(rows, offset) {
+    return rows.map(({ player, stats }, index) => `
       <tr>
         <td>${offset + index + 1}</td>
         <td>${playerLink(player)}</td>
-        <td class="numeric-cell trophy-cell">${stats.wins ? `&#9733; ${stats.wins}` : "0"}</td>
+        <td class="numeric-cell trophy-cell">${stats.wins ? `&#127942; ${stats.wins}` : "0"}</td>
         <td class="numeric-cell">${stats.bestStreak}</td>
         <td class="numeric-cell">${stats.finals}</td>
         <td class="numeric-cell">${stats.finalWins}</td>
@@ -370,10 +437,49 @@
         <td class="numeric-cell elo-cell">${stats.peakRating || "—"}</td>
         <td class="date-cell">${stats.lastSeen ? escapeHtml(formatDate(stats.lastSeen)) : "—"}</td>
       </tr>
-    `).join("") : '<tr><td colspan="15" class="archive-no-results">No players match this search.</td></tr>';
-    elements.playersPageStatus.textContent = `Page ${state.playerPage} of ${pageCount}`;
-    elements.playersPreviousPage.disabled = state.playerPage <= 1;
-    elements.playersNextPage.disabled = state.playerPage >= pageCount;
+    `).join("");
+  }
+
+  function activePlayerSortColumn() {
+    const activeHeader = elements.playersTableHead.querySelector("th[aria-sort]");
+    const headerCells = [...elements.playersTableHead.querySelectorAll("th")];
+    return {
+      activeHeader,
+      headerCells,
+      activeColumn: headerCells.indexOf(activeHeader),
+    };
+  }
+
+  function markActivePlayerSortCells(rows = elements.playersTableBody.querySelectorAll("tr")) {
+    const { activeColumn } = activePlayerSortColumn();
+    if (activeColumn < 0) return;
+    rows.forEach((row) => row.children[activeColumn]?.classList.add("active-sort-cell"));
+  }
+
+  function appendPlayerBatch() {
+    const total = state.playerRows.length;
+    const start = state.playerVisibleCount;
+    if (!total && start === 0) {
+      elements.playersTableBody.innerHTML = '<tr><td colspan="15" class="archive-no-results">No players match this search.</td></tr>';
+      elements.playersLoadStatus.textContent = "";
+      return;
+    }
+    if (start >= total) return;
+    const end = Math.min(total, start + PLAYER_BATCH_SIZE);
+    elements.playersTableBody.insertAdjacentHTML(
+      "beforeend",
+      playerRowsMarkup(state.playerRows.slice(start, end), start),
+    );
+    state.playerVisibleCount = end;
+    markActivePlayerSortCells([...elements.playersTableBody.rows].slice(start, end));
+    const playerLabel = total === 1 ? "player" : "players";
+    elements.playersLoadStatus.textContent = end < total
+      ? `Showing ${numberFormat.format(end)} of ${numberFormat.format(total)} ${playerLabel}. Scroll down to load more.`
+      : `All ${numberFormat.format(total)} ${playerLabel} loaded.`;
+    void hydrateAvatars(elements.playersTableBody);
+  }
+
+  function updatePlayerSortUi() {
     elements.playerSortControls.querySelectorAll("[data-player-sort]").forEach((button) => {
       button.classList.toggle("active", button.dataset.playerSort === state.playerSort);
     });
@@ -385,15 +491,8 @@
       if (active) header.setAttribute("aria-sort", state.playerSortDirection === "asc" ? "ascending" : "descending");
       else header.removeAttribute("aria-sort");
     });
-    const activeHeader = elements.playersTableHead.querySelector("th[aria-sort]");
-    const headerCells = [...elements.playersTableHead.querySelectorAll("th")];
-    const activeColumn = headerCells.indexOf(activeHeader);
-    if (activeColumn >= 0) {
-      elements.playersTableBody.querySelectorAll("tr").forEach((row) => {
-        row.children[activeColumn]?.classList.add("active-sort-cell");
-      });
-    }
-    const tableWrap = elements.playersTableBody.closest(".archive-player-table-wrap");
+    const { activeHeader, headerCells } = activePlayerSortColumn();
+    const tableWrap = elements.playersTableWrap;
     if (activeHeader && tableWrap && tableWrap.scrollWidth > tableWrap.clientWidth) {
       const stickyWidth = headerCells.slice(0, 2).reduce((width, cell) => width + cell.offsetWidth, 0);
       const columnLeft = activeHeader.offsetLeft;
@@ -413,7 +512,194 @@
     const nextDirection = state.playerSortDirection === "asc" ? "descending" : "ascending";
     elements.playersSortDirection.title = `Sort ${nextDirection}`;
     elements.playersSortDirection.setAttribute("aria-label", `Sort ${nextDirection}`);
-    void hydrateAvatars(elements.playersTableBody);
+  }
+
+  function renderPlayers() {
+    if (!state.data) return;
+    state.playerRows = filteredPlayers();
+    state.playerVisibleCount = 0;
+    const playerLabel = state.playerRows.length === 1 ? "player" : "players";
+    elements.playersResultCount.textContent = `${numberFormat.format(state.playerRows.length)} ${playerLabel}`;
+    elements.playersTableBody.innerHTML = "";
+    elements.playersTableWrap.scrollTop = 0;
+    updatePlayerSortUi();
+    appendPlayerBatch();
+  }
+
+  function exportStatsRecord(player, stats = selectedPlayerStats(player)) {
+    return {
+      player: player.name,
+      robloxId: player.id,
+      aliases: (player.aliases || []).join("; "),
+      tournamentWins: stats.wins,
+      tournamentWinStreak: stats.bestStreak,
+      finals: stats.finals,
+      finalWins: stats.finalWins,
+      finalLosses: stats.finalLosses,
+      finalWinRate: stats.finalWinRate,
+      matchWins: stats.matchWins,
+      matchLosses: stats.matchLosses,
+      matchWinRate: stats.matchWinRate,
+      entries: stats.entries,
+      elo: stats.rating,
+      peakElo: stats.peakRating,
+      lastSeen: stats.lastSeen,
+    };
+  }
+
+  function leaderboardExport() {
+    const records = filteredPlayers().map(({ player, stats }, index) => ({
+      rank: index + 1,
+      ...exportStatsRecord(player, stats),
+    }));
+    return {
+      filename: "tbc-filtered-leaderboard",
+      json: {
+        generatedAt: new Date().toISOString(),
+        filters: {
+          search: elements.playersSearch.value.trim(),
+          era: elements.playersEra.value || "all",
+          teamSize: elements.playersTeamSize.value || "all",
+          sort: state.playerSort,
+          direction: state.playerSortDirection,
+        },
+        players: records,
+      },
+      csv: records,
+    };
+  }
+
+  function playerAppearanceExport(player) {
+    const records = (player.appearances || []).map((appearance) => ({
+      player: player.name,
+      robloxId: player.id,
+      currentElo: player.rating,
+      tournamentWins: player.wins,
+      date: appearance.date,
+      event: appearance.eventTitle,
+      bracket: appearance.title,
+      bracketUrl: appearance.url,
+      format: appearance.teamSize,
+      tbcEra: appearance.tbcVersion,
+      placement: appearance.result,
+      team: appearance.teamName || "",
+      matchWins: appearance.matchWins,
+      matchLosses: appearance.matchLosses,
+      eloAfterBracket: appearance.rating,
+      careerEloAfterBracket: appearance.careerRating,
+      uncertainty: appearance.uncertainty,
+      bracketStrength: appearance.strength?.score ?? "",
+      bracketStrengthLabel: appearance.strength?.label || "",
+    }));
+    return {
+      filename: `tbc-player-${player.name}`,
+      json: { generatedAt: new Date().toISOString(), player },
+      csv: records.length ? records : [exportStatsRecord(player)],
+    };
+  }
+
+  function winnerNames(winners) {
+    return (winners || []).map((winner) => {
+      if (winner.members?.length) return winner.members.map((member) => member.name).join(" + ");
+      return winner.entry || winner.unresolved?.join(" + ") || "Unresolved";
+    }).join(" | ");
+  }
+
+  function eventBracketExport(event) {
+    const records = event.brackets.map((bracket) => ({
+      eventId: event.id,
+      event: event.title,
+      eventStart: event.dateStart,
+      eventEnd: event.dateEnd,
+      tbcEra: bracket.tbcVersion || event.tbcVersion,
+      bracket: bracket.title,
+      bracketLabel: bracket.label,
+      bracketUrl: bracket.url,
+      format: bracket.teamSize,
+      type: bracket.type || "Tournament",
+      entrants: bracket.entrants,
+      matches: bracket.matches,
+      winners: winnerNames(bracket.winners),
+      finalists: winnerNames(bracket.finalists),
+      biggestUpset: bracket.biggestUpset
+        ? `${winnerNames([bracket.biggestUpset.winner])} over ${winnerNames([bracket.biggestUpset.loser])}`
+        : "",
+      bracketStrength: bracket.strength?.score ?? "",
+      bracketStrengthLabel: bracket.strength?.label || "",
+      averageElo: bracket.strength?.averageElo ?? "",
+      topQuarterElo: bracket.strength?.topQuarterElo ?? "",
+      ratedEntries: bracket.strength?.ratedEntries ?? "",
+    }));
+    return {
+      filename: `tbc-event-${event.title}`,
+      json: { generatedAt: new Date().toISOString(), event },
+      csv: records,
+    };
+  }
+
+  function comparisonExport() {
+    const players = state.comparePlayers;
+    const records = players.map((player, index) => {
+      const matches = player.matchWins + player.matchLosses;
+      return {
+        comparisonSlot: index + 1,
+        ...exportStatsRecord(player, {
+          wins: player.wins,
+          bestStreak: player.bestStreak,
+          finals: player.finals,
+          finalWins: player.finalWins,
+          finalLosses: player.finalLosses,
+          finalWinRate: player.finals ? (player.finalWins / player.finals) * 100 : 0,
+          matchWins: player.matchWins,
+          matchLosses: player.matchLosses,
+          matchWinRate: matches ? (player.matchWins / matches) * 100 : 0,
+          entries: player.entries,
+          rating: player.rating,
+          peakRating: player.peakRating,
+          lastSeen: player.appearances?.[0]?.date || "",
+        }),
+        oneVOneEntries: player.oneVOne.played,
+        oneVOneWins: player.oneVOne.wins,
+        oneVOneFinals: player.oneVOne.finals,
+        oneVOneMatchWins: player.oneVOne.match.wins,
+        oneVOneMatchLosses: player.oneVOne.match.losses,
+        groupedEntries: player.grouped.played,
+        groupedWins: player.grouped.wins,
+        groupedFinals: player.grouped.finals,
+        groupedMatchWins: player.grouped.match.wins,
+        groupedMatchLosses: player.grouped.match.losses,
+        tbc2Entries: player.tbc2.overall.played,
+        tbc2Wins: player.tbc2.overall.wins,
+        tbc2Finals: player.tbc2.overall.finals,
+      };
+    });
+    return {
+      filename: `tbc-comparison-${players.map((player) => player.name).join("-vs-")}`,
+      json: { generatedAt: new Date().toISOString(), players },
+      csv: records,
+    };
+  }
+
+  function routeEntity(prefix, collection) {
+    if (!state.route.startsWith(prefix)) return null;
+    const id = decodeURIComponent(state.route.slice(prefix.length).split("?")[0]);
+    return collection.find((item) => String(item.id) === String(id)) || null;
+  }
+
+  function handleArchiveExport(kind, format) {
+    if (!state.data || !["csv", "json"].includes(format)) return;
+    let payload = null;
+    if (kind === "players") payload = leaderboardExport();
+    if (kind === "compare" && state.comparePlayers.length >= 2) payload = comparisonExport();
+    if (kind === "player") {
+      const player = routeEntity("/player/", state.data.players);
+      if (player) payload = playerAppearanceExport(player);
+    }
+    if (kind === "event") {
+      const event = routeEntity("/event/", state.data.events);
+      if (event) payload = eventBracketExport(event);
+    }
+    if (payload) exportPayload(payload.filename, format, payload.json, payload.csv);
   }
 
   function selectPlayerSort(sort) {
@@ -424,7 +710,6 @@
       state.playerSort = sort;
       state.playerSortDirection = "desc";
     }
-    state.playerPage = 1;
     renderPlayers();
   }
 
@@ -485,6 +770,133 @@
     `).join("")}</div>`;
   }
 
+  function playerFormPoints(player) {
+    const appearances = [...(player.appearances || [])]
+      .filter((appearance) => appearance.date)
+      .sort((left, right) => left.date.localeCompare(right.date) || left.title.localeCompare(right.title));
+    return appearances.map((appearance, index) => {
+      const recent = appearances.slice(Math.max(0, index - 4), index + 1);
+      const matchWins = recent.reduce((sum, item) => sum + finiteNumber(item.matchWins), 0);
+      const matchLosses = recent.reduce((sum, item) => sum + finiteNumber(item.matchLosses), 0);
+      return {
+        ...appearance,
+        time: Date.parse(`${appearance.date}T00:00:00Z`),
+        rollingMatchRate: matchWins + matchLosses ? (matchWins / (matchWins + matchLosses)) * 100 : null,
+      };
+    }).filter((point) => Number.isFinite(point.time));
+  }
+
+  function playerFormChartMarkup(player) {
+    const points = playerFormPoints(player);
+    if (!points.length) return '<p class="archive-no-results">No dated tournament records are available.</p>';
+    const width = 1000;
+    const height = 310;
+    const margin = { left: 58, right: 54, top: 25, bottom: 48 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const snapshotTime = Date.parse(`${state.data.snapshotDate}T00:00:00Z`);
+    const firstTime = points[0].time;
+    const lastAppearanceTime = points.at(-1).time;
+    const lastTime = Math.max(lastAppearanceTime, Number.isFinite(snapshotTime) ? snapshotTime : lastAppearanceTime);
+    const timeSpan = Math.max(1, lastTime - firstTime);
+    const xFor = (time) => margin.left + ((time - firstTime) / timeSpan) * plotWidth;
+    const ratingValues = points.map((point) => finiteNumber(point.rating, NaN)).filter(Number.isFinite);
+    ratingValues.push(finiteNumber(player.rating));
+    let ratingMin = Math.min(...ratingValues);
+    let ratingMax = Math.max(...ratingValues);
+    const ratingPadding = Math.max(60, (ratingMax - ratingMin) * 0.14);
+    ratingMin = Math.floor((ratingMin - ratingPadding) / 50) * 50;
+    ratingMax = Math.ceil((ratingMax + ratingPadding) / 50) * 50;
+    if (ratingMax <= ratingMin) ratingMax = ratingMin + 200;
+    const yRating = (rating) =>
+      margin.top + (1 - ((finiteNumber(rating) - ratingMin) / (ratingMax - ratingMin))) * plotHeight;
+    const yRate = (rate) => margin.top + (1 - finiteNumber(rate) / 100) * plotHeight;
+    const ratingPath = points
+      .filter((point) => Number.isFinite(Number(point.rating)))
+      .map((point, index) => `${index ? "L" : "M"}${fixed(xFor(point.time), 2)} ${fixed(yRating(point.rating), 2)}`)
+      .join(" ");
+    const ratePoints = points.filter((point) => Number.isFinite(point.rollingMatchRate));
+    const ratePath = ratePoints
+      .map((point, index) => `${index ? "L" : "M"}${fixed(xFor(point.time), 2)} ${fixed(yRate(point.rollingMatchRate), 2)}`)
+      .join(" ");
+    const timelinePoints = [...points];
+    if (lastTime > lastAppearanceTime) {
+      timelinePoints.push({
+        time: lastTime,
+        date: state.data.snapshotDate,
+        title: "Current rating",
+        result: "Current",
+        rating: player.rating,
+        rollingMatchRate: points.at(-1).rollingMatchRate,
+        current: true,
+      });
+    }
+    const inactivityBands = timelinePoints.slice(1).map((point, index) => {
+      const previous = timelinePoints[index];
+      const days = Math.round((point.time - previous.time) / 86_400_000);
+      if (days < 120) return "";
+      const x = xFor(previous.time);
+      const bandWidth = Math.max(2, xFor(point.time) - x);
+      const label = bandWidth > 78
+        ? `<text x="${fixed(x + bandWidth / 2, 2)}" y="${margin.top + 15}" text-anchor="middle">${Math.round(days / 30)} mo inactive</text>`
+        : "";
+      return `<g class="form-chart-inactivity"><rect x="${fixed(x, 2)}" y="${margin.top}" width="${fixed(bandWidth, 2)}" height="${plotHeight}"></rect>${label}</g>`;
+    }).join("");
+    const ratingTicks = [ratingMin, Math.round((ratingMin + ratingMax) / 2), ratingMax];
+    const firstYear = new Date(firstTime).getUTCFullYear();
+    const lastYear = new Date(lastTime).getUTCFullYear();
+    const yearStep = Math.max(1, Math.ceil((lastYear - firstYear + 1) / 7));
+    const yearTicks = [];
+    for (let year = firstYear; year <= lastYear; year += yearStep) {
+      const time = Math.max(firstTime, Math.min(lastTime, Date.UTC(year, 0, 1)));
+      yearTicks.push(`<g class="form-chart-year"><line x1="${fixed(xFor(time), 2)}" x2="${fixed(xFor(time), 2)}" y1="${margin.top}" y2="${margin.top + plotHeight}"></line><text x="${fixed(xFor(time), 2)}" y="${height - 18}" text-anchor="middle">${year}</text></g>`);
+    }
+    const pointMarkup = points.map((point) => {
+      const x = xFor(point.time);
+      const y = yRating(point.rating);
+      const resultClass = point.result === "1st" ? " win" : point.result === "2nd" ? " final" : "";
+      const matches = finiteNumber(point.matchWins) + finiteNumber(point.matchLosses);
+      const tooltip = `${formatDate(point.date)} · ${point.title} · ${point.result} · ${point.rating || "unrated"} Elo · ${matches ? `${point.matchWins}-${point.matchLosses} matches` : "no scored matches"}`;
+      return `<circle class="form-chart-point${resultClass}" cx="${fixed(x, 2)}" cy="${fixed(y, 2)}" r="${point.result === "1st" ? 6 : 4}"><title>${escapeHtml(tooltip)}</title></circle>`;
+    }).join("");
+    const lastFive = points.slice(-5);
+    const recentMatchWins = lastFive.reduce((sum, point) => sum + finiteNumber(point.matchWins), 0);
+    const recentMatchLosses = lastFive.reduce((sum, point) => sum + finiteNumber(point.matchLosses), 0);
+    const recentMatchRate = recentMatchWins + recentMatchLosses
+      ? (recentMatchWins / (recentMatchWins + recentMatchLosses)) * 100
+      : null;
+    const recentWins = lastFive.filter((point) => point.result === "1st").length;
+    const inactiveDays = Number.isFinite(snapshotTime)
+      ? Math.max(0, Math.round((snapshotTime - lastAppearanceTime) / 86_400_000))
+      : 0;
+    return `
+      <div class="player-form-summary">
+        <div><span>Current Elo</span><strong>${player.rating}</strong></div>
+        <div><span>Last 5 match form</span><strong>${recentMatchRate === null ? "—" : `${fixed(recentMatchRate)}%`}</strong><small>${recentMatchWins}–${recentMatchLosses}</small></div>
+        <div><span>Wins in last 5</span><strong>${recentWins}</strong></div>
+        <div><span>Current inactivity</span><strong>${inactiveDays}d</strong></div>
+      </div>
+      <div class="player-form-chart-wrap">
+        <svg class="player-form-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(player.name)} Elo and rolling match performance over time">
+          ${inactivityBands}
+          ${ratingTicks.map((tick) => `<g class="form-chart-rating-tick"><line x1="${margin.left}" x2="${width - margin.right}" y1="${fixed(yRating(tick), 2)}" y2="${fixed(yRating(tick), 2)}"></line><text x="${margin.left - 10}" y="${fixed(yRating(tick) + 3, 2)}" text-anchor="end">${tick}</text></g>`).join("")}
+          ${[0, 50, 100].map((tick) => `<text class="form-chart-rate-label" x="${width - margin.right + 10}" y="${fixed(yRate(tick) + 3, 2)}">${tick}%</text>`).join("")}
+          ${yearTicks.join("")}
+          ${ratingPath ? `<path class="form-chart-rating-line" d="${ratingPath}"></path>` : ""}
+          ${ratePath ? `<path class="form-chart-rate-line" d="${ratePath}"></path>` : ""}
+          ${lastTime > lastAppearanceTime && Number.isFinite(Number(points.at(-1).rating)) ? `<line class="form-chart-current-link" x1="${fixed(xFor(lastAppearanceTime), 2)}" y1="${fixed(yRating(points.at(-1).rating), 2)}" x2="${fixed(xFor(lastTime), 2)}" y2="${fixed(yRating(player.rating), 2)}"></line><circle class="form-chart-current-point" cx="${fixed(xFor(lastTime), 2)}" cy="${fixed(yRating(player.rating), 2)}" r="5"><title>Current rating · ${player.rating} Elo</title></circle>` : ""}
+          ${pointMarkup}
+        </svg>
+      </div>
+      <div class="player-form-legend">
+        <span><i class="legend-line elo"></i>Elo after each bracket</span>
+        <span><i class="legend-line form"></i>Rolling match win rate</span>
+        <span><i class="legend-dot win"></i>Tournament win</span>
+        <span><i class="legend-band"></i>120+ day inactivity</span>
+      </div>
+    `;
+  }
+
   function renderPlayerProfile(userId) {
     if (!state.data) return;
     const player = state.data.players.find((candidate) => String(candidate.id) === String(userId));
@@ -511,15 +923,25 @@
           ${player.displayName && normalized(player.displayName) !== normalized(player.name) ? `<p class="profile-display-name">${escapeHtml(player.displayName)}</p>` : ""}
           <div class="profile-aliases">${aliases.length ? aliases.map((alias) => badge(alias)).join("") : '<span>No additional usernames recorded</span>'}</div>
         </div>
-        <div class="profile-rating"><span>Current Elo</span><strong>${player.rating}</strong><small>#${player.eloRank || "—"} · ${escapeHtml(player.ratingStatus)}</small></div>
+        <div class="profile-hero-actions">
+          <div class="profile-rating"><span>Current Elo</span><strong>${player.rating}</strong><small>#${player.eloRank || "—"} · ${escapeHtml(player.ratingStatus)}</small></div>
+          ${exportActionsMarkup("player", "player record")}
+        </div>
       </header>
       <section class="profile-stat-grid">
         ${statTile("Tournament wins", player.wins, averageWinStrength === null ? "" : `Avg strength ${averageWinStrength} · best ${strongestWin}`)}
         ${statTile("Finals", player.finals, `${player.finalWins}–${player.finalLosses}`)}
         ${statTile("Match record", `${player.matchWins}–${player.matchLosses}`, `${fixed(player.matchWinRate)}% win rate`)}
         ${statTile("Entries", player.entries)}
-        ${statTile("Best streak", player.bestStreak)}
+        ${statTile("Tourney win streak", player.bestStreak)}
         ${statTile("Peak Elo", player.peakRating)}
+      </section>
+      <section class="archive-panel profile-section player-form-panel">
+        <header class="archive-panel-heading">
+          <div><p class="archive-kicker">Player form</p><h2>Elo, results, and activity</h2></div>
+          <span class="profile-timeline-note">Rolling form uses the latest 5 brackets</span>
+        </header>
+        ${playerFormChartMarkup(player)}
       </section>
       <section class="archive-panel profile-section">
         <header class="archive-panel-heading">
@@ -585,13 +1007,15 @@
         <div>
           <p class="archive-kicker">${escapeHtml(formatDateSpan(event))} · ${escapeHtml(eraLabel(event.tbcVersion))}</p>
           <h1>${escapeHtml(event.title)}</h1>
-          <div class="archive-badges">${strengthBadge(event.strength)}${eventBracketBadges(event)}</div>
+          <div class="archive-badges">${eventBracketStrengthBadges(event)}</div>
         </div>
-        <div class="event-profile-totals">
-          <div><strong>${event.brackets.length}</strong><span>Brackets</span></div>
-          <div><strong>${entrantCount}</strong><span>Entries</span></div>
-          <div><strong>${matchCount}</strong><span>Matches</span></div>
-          <div class="event-strength-total"><strong>${event.strength?.score ?? "—"}</strong><span>${escapeHtml(event.strength?.label || "Strength")}</span></div>
+        <div class="event-profile-actions">
+          <div class="event-profile-totals">
+            <div><strong>${event.brackets.length}</strong><span>Brackets</span></div>
+            <div><strong>${entrantCount}</strong><span>Entries</span></div>
+            <div><strong>${matchCount}</strong><span>Matches</span></div>
+          </div>
+          ${exportActionsMarkup("event", "tournament record")}
         </div>
       </header>
       ${eventUpset ? `<section class="event-upset-summary">
@@ -639,6 +1063,218 @@
       || [player.name, player.displayName, ...(player.aliases || [])].some((name) => normalized(name) === needle)) || null;
   }
 
+  function compareInputs() {
+    return [...elements.comparePlayerFields.querySelectorAll(".compare-player-input")];
+  }
+
+  function refreshCompareFields() {
+    const fields = [...elements.comparePlayerFields.querySelectorAll(".compare-player-field")];
+    fields.forEach((field, index) => {
+      field.querySelector("label").textContent = `Player ${index + 1}`;
+      field.querySelector(".compare-remove-player").hidden = fields.length <= 2;
+    });
+    elements.compareAddPlayerButton.disabled = fields.length >= 8;
+  }
+
+  function addComparePlayerField(value = "") {
+    if (compareInputs().length >= 8) return null;
+    state.compareFieldSerial += 1;
+    const inputId = `comparePlayer${state.compareFieldSerial}`;
+    const suggestionsId = `${inputId}Suggestions`;
+    const field = document.createElement("div");
+    field.className = "compare-player-field";
+    field.innerHTML = `
+      <div class="compare-field-heading">
+        <label for="${inputId}">Player</label>
+        <button class="compare-remove-player" type="button" title="Remove player" aria-label="Remove player">&times;</button>
+      </div>
+      <input class="compare-player-input" id="${inputId}" type="search" placeholder="Search current or old username" autocomplete="off" aria-autocomplete="list" aria-controls="${suggestionsId}" aria-expanded="false">
+      <div class="compare-player-suggestions" id="${suggestionsId}" role="listbox" hidden></div>
+    `;
+    elements.comparePlayerFields.append(field);
+    const input = field.querySelector(".compare-player-input");
+    input.value = value;
+    setupCompareInput(input);
+    field.querySelector(".compare-remove-player").addEventListener("click", () => {
+      if (compareInputs().length <= 2) return;
+      field.remove();
+      refreshCompareFields();
+    });
+    refreshCompareFields();
+    return input;
+  }
+
+  function setCompareFieldCount(count) {
+    const target = Math.max(2, Math.min(8, Number(count) || 2));
+    while (compareInputs().length < target) addComparePlayerField();
+    while (compareInputs().length > target) {
+      elements.comparePlayerFields.lastElementChild?.remove();
+    }
+    refreshCompareFields();
+  }
+
+  function compareAutocompleteConfig(input) {
+    return { list: input.closest(".compare-player-field").querySelector(".compare-player-suggestions") };
+  }
+
+  function compareSuggestionPlayers(value) {
+    const needle = normalized(value);
+    if (!needle) return state.compareRankedPlayers;
+    return state.compareRankedPlayers
+      .filter((player) => String(player.id).includes(needle)
+        || [player.name, player.displayName, ...(player.aliases || [])]
+          .some((name) => normalized(name).includes(needle)));
+  }
+
+  function hideCompareSuggestions(input) {
+    const { list } = compareAutocompleteConfig(input);
+    list.hidden = true;
+    list.dataset.activeIndex = "-1";
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+
+  function setActiveCompareSuggestion(input, index) {
+    const { list } = compareAutocompleteConfig(input);
+    let options = [...list.querySelectorAll("[data-compare-player-id]")];
+    const visibleCount = Number(list.dataset.visibleCount || 0);
+    const totalCount = Number(list.dataset.totalCount || 0);
+    if (index >= options.length && visibleCount < totalCount) {
+      appendCompareSuggestionBatch(input);
+      options = [...list.querySelectorAll("[data-compare-player-id]")];
+    }
+    if (!options.length) return;
+    const nextIndex = ((index % options.length) + options.length) % options.length;
+    options.forEach((option, optionIndex) => {
+      const active = optionIndex === nextIndex;
+      option.classList.toggle("active", active);
+      option.setAttribute("aria-selected", String(active));
+    });
+    list.dataset.activeIndex = String(nextIndex);
+    input.setAttribute("aria-activedescendant", options[nextIndex].id);
+    options[nextIndex].scrollIntoView({ block: "nearest" });
+  }
+
+  function selectCompareSuggestion(input, playerId) {
+    const player = state.data.players.find((candidate) => String(candidate.id) === String(playerId));
+    if (!player) return;
+    input.value = player.name;
+    hideCompareSuggestions(input);
+    input.focus();
+  }
+
+  function compareSuggestionMarkup(input, players, startIndex) {
+    return players.map((player, offset) => {
+      const index = startIndex + offset;
+      return `
+        <button id="${input.id}-option-${index}" type="button" role="option" aria-selected="false" data-compare-player-id="${escapeHtml(player.id)}">
+          ${avatarMarkup(player, "tiny")}
+          <span><strong>${escapeHtml(player.name)}</strong><small>#${state.compareWinRanks.get(String(player.id)) || "—"} &middot; &#127942; ${player.wins} win${player.wins === 1 ? "" : "s"} &middot; ${player.matchWins} match wins</small></span>
+        </button>
+      `;
+    }).join("");
+  }
+
+  function appendCompareSuggestionBatch(input, reset = false) {
+    const { list } = compareAutocompleteConfig(input);
+    const players = compareSuggestionMatches.get(list) || [];
+    if (reset) {
+      list.innerHTML = "";
+      list.dataset.visibleCount = "0";
+      list.scrollTop = 0;
+    }
+    const start = Number(list.dataset.visibleCount || 0);
+    const end = Math.min(players.length, start + COMPARE_SUGGESTION_BATCH);
+    if (!players.length) {
+      if (reset) list.innerHTML = '<p>No matching players.</p>';
+      return;
+    }
+    if (start >= end) return;
+    list.insertAdjacentHTML("beforeend", compareSuggestionMarkup(input, players.slice(start, end), start));
+    list.dataset.visibleCount = String(end);
+    list.dataset.totalCount = String(players.length);
+    void hydrateAvatars(list);
+  }
+
+  function renderCompareSuggestions(input) {
+    if (!state.data) return;
+    const { list } = compareAutocompleteConfig(input);
+    const players = compareSuggestionPlayers(input.value);
+    compareSuggestionMatches.set(list, players);
+    list.dataset.totalCount = String(players.length);
+    appendCompareSuggestionBatch(input, true);
+    list.hidden = false;
+    list.dataset.activeIndex = "-1";
+    input.setAttribute("aria-expanded", "true");
+    void hydrateAvatars(list);
+  }
+
+  function setupCompareInput(input) {
+    const { list } = compareAutocompleteConfig(input);
+    input.addEventListener("focus", () => renderCompareSuggestions(input));
+    input.addEventListener("input", () => renderCompareSuggestions(input));
+    input.addEventListener("keydown", (event) => {
+      const options = [...list.querySelectorAll("[data-compare-player-id]")];
+      const activeIndex = Number(list.dataset.activeIndex || -1);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (list.hidden) renderCompareSuggestions(input);
+        const optionCount = list.querySelectorAll("[data-compare-player-id]").length;
+        const nextIndex = activeIndex < 0
+          ? (event.key === "ArrowDown" ? 0 : optionCount - 1)
+          : activeIndex + (event.key === "ArrowDown" ? 1 : -1);
+        setActiveCompareSuggestion(input, nextIndex);
+        return;
+      }
+      if (event.key === "Escape") {
+        hideCompareSuggestions(input);
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (!list.hidden && activeIndex >= 0 && options[activeIndex]) {
+          selectCompareSuggestion(input, options[activeIndex].dataset.comparePlayerId);
+          return;
+        }
+        runComparison();
+      }
+    });
+    input.addEventListener("blur", () => window.setTimeout(() => hideCompareSuggestions(input), 120));
+    list.addEventListener("mousedown", (event) => {
+      const option = event.target.closest("[data-compare-player-id]");
+      if (!option) return;
+      event.preventDefault();
+      selectCompareSuggestion(input, option.dataset.comparePlayerId);
+    });
+    list.addEventListener("scroll", () => {
+      if (list.scrollTop + list.clientHeight >= list.scrollHeight - 48) {
+        appendCompareSuggestionBatch(input);
+      }
+    });
+  }
+
+  function formatMatchRate(stats) {
+    const wins = finiteNumber(stats?.match?.wins);
+    const losses = finiteNumber(stats?.match?.losses);
+    return wins + losses ? wins / (wins + losses) : 0;
+  }
+
+  function compareFormatQuality(left, right) {
+    const leftPlayed = finiteNumber(left?.played);
+    const rightPlayed = finiteNumber(right?.played);
+    const dimensions = [
+      [finiteNumber(left?.wins), finiteNumber(right?.wins)],
+      [leftPlayed ? finiteNumber(left?.wins) / leftPlayed : 0, rightPlayed ? finiteNumber(right?.wins) / rightPlayed : 0],
+      [finiteNumber(left?.finals), finiteNumber(right?.finals)],
+      [formatMatchRate(left), formatMatchRate(right)],
+      [-leftPlayed, -rightPlayed],
+    ];
+    for (const [leftValue, rightValue] of dimensions) {
+      if (leftValue !== rightValue) return leftValue > rightValue ? 1 : -1;
+    }
+    return 0;
+  }
+
   function compareHeadToHead(left, right) {
     const leftKey = `u:${left.id}`;
     const rightKey = `u:${right.id}`;
@@ -659,86 +1295,147 @@
     return `${stats?.played || 0} entered · ${stats?.wins || 0} won · ${stats?.finals || 0} finals · ${games ? `${matchRate}% match WR` : "no scored matches"}`;
   }
 
-  function compareValueRow(label, left, right, options = {}) {
-    const leftValue = options.leftValue ?? left;
-    const rightValue = options.rightValue ?? right;
-    const compareLeft = Number(options.leftCompare ?? leftValue);
-    const compareRight = Number(options.rightCompare ?? rightValue);
-    const leftClass = Number.isFinite(compareLeft) && Number.isFinite(compareRight) && compareLeft > compareRight ? " winner" : "";
-    const rightClass = Number.isFinite(compareLeft) && Number.isFinite(compareRight) && compareRight > compareLeft ? " winner" : "";
-    return `<div class="compare-stat-row"><strong>${escapeHtml(label)}</strong><span class="compare-value-left${leftClass}">${escapeHtml(leftValue)}</span><span class="compare-value-right${rightClass}">${escapeHtml(rightValue)}</span></div>`;
+  function compareNumbers(left, right) {
+    return Math.sign(finiteNumber(left) - finiteNumber(right));
   }
 
-  function renderCompare(left, right) {
-    const h2h = compareHeadToHead(left, right);
-    const latestLeft = left.last365?.overall || { played: 0, wins: 0, finals: 0, match: { wins: 0, losses: 0 } };
-    const latestRight = right.last365?.overall || { played: 0, wins: 0, finals: 0, match: { wins: 0, losses: 0 } };
+  function compareFinalRecords(left, right) {
+    return compareNumbers(left.finals, right.finals)
+      || compareNumbers(left.finalWins, right.finalWins)
+      || compareNumbers(right.finalLosses, left.finalLosses);
+  }
+
+  function compareMatchRecords(left, right) {
+    return compareNumbers(left.matchWins, right.matchWins)
+      || compareNumbers(left.matchWinRate, right.matchWinRate)
+      || compareNumbers(right.matchLosses, left.matchLosses);
+  }
+
+  function bestComparisonIndexes(players, compare) {
+    if (!players.length) return new Set();
+    let best = 0;
+    let winners = [0];
+    for (let index = 1; index < players.length; index += 1) {
+      const result = compare(players[index], players[best]);
+      if (result > 0) {
+        best = index;
+        winners = [index];
+      } else if (result === 0) {
+        winners.push(index);
+      }
+    }
+    return winners.length === players.length ? new Set() : new Set(winners);
+  }
+
+  function compareTableRow(label, players, valueFor, compare) {
+    const winners = bestComparisonIndexes(players, compare);
+    return `<tr><th>${escapeHtml(label)}</th>${players.map((player, index) =>
+      `<td class="${winners.has(index) ? "winner" : ""}">${escapeHtml(valueFor(player))}</td>`).join("")}</tr>`;
+  }
+
+  function latestStats(player) {
+    return player.last365?.overall || { played: 0, wins: 0, finals: 0, match: { wins: 0, losses: 0 } };
+  }
+
+  function compareHeadToHeadGrid(players) {
+    const pairs = [];
+    for (let leftIndex = 0; leftIndex < players.length; leftIndex += 1) {
+      for (let rightIndex = leftIndex + 1; rightIndex < players.length; rightIndex += 1) {
+        const left = players[leftIndex];
+        const right = players[rightIndex];
+        const record = compareHeadToHead(left, right);
+        pairs.push(`
+          <div class="compare-head-to-head-pair">
+            <strong>${record.matches ? `${escapeHtml(left.name)} ${record.leftWins} &ndash; ${record.rightWins} ${escapeHtml(right.name)}` : `${escapeHtml(left.name)} vs ${escapeHtml(right.name)}`}</strong>
+            <small>${record.matches ? `${record.matches} completed match${record.matches === 1 ? "" : "es"}` : "No recorded 1v1 meetings"}</small>
+          </div>
+        `);
+      }
+    }
+    return `<section class="compare-head-to-head"><span>Recorded 1v1 head-to-head</span><div class="compare-head-to-head-grid">${pairs.join("")}</div></section>`;
+  }
+
+  function renderCompare(players) {
+    state.comparePlayers = players;
     elements.compareResults.innerHTML = `
       <section class="compare-players-grid">
-        <article class="compare-player-card">
-          ${avatarMarkup(left, "hero")}
-          <div><p class="archive-kicker">Player one</p><a href="#/player/${encodeURIComponent(left.id)}">${escapeHtml(left.name)}</a><span>${escapeHtml(left.ratingStatus)} · #${left.eloRank || "—"}</span></div>
-          <strong>${left.rating}</strong><small>Current Elo</small>
-        </article>
-        <article class="compare-player-card right">
-          <strong>${right.rating}</strong><small>Current Elo</small>
-          <div><p class="archive-kicker">Player two</p><a href="#/player/${encodeURIComponent(right.id)}">${escapeHtml(right.name)}</a><span>${escapeHtml(right.ratingStatus)} · #${right.eloRank || "—"}</span></div>
-          ${avatarMarkup(right, "hero")}
-        </article>
+        ${players.map((player, index) => `
+          <article class="compare-player-card">
+            ${avatarMarkup(player, "hero")}
+            <div class="compare-player-identity"><p class="archive-kicker">Player ${index + 1}</p><a href="#/player/${encodeURIComponent(player.id)}">${escapeHtml(player.name)}</a><span>${escapeHtml(player.ratingStatus)} &middot; Elo #${player.eloRank || "—"}</span></div>
+            <div class="compare-player-rating"><strong>${player.rating}</strong><span>Current Elo</span></div>
+          </article>
+        `).join("")}
       </section>
-      <section class="compare-head-to-head">
-        <span>Recorded 1v1 head-to-head</span>
-        <strong>${h2h.matches ? `${left.name} ${h2h.leftWins} – ${h2h.rightWins} ${right.name}` : "No recorded 1v1 meetings"}</strong>
-        <small>${h2h.matches ? `${h2h.matches} completed match${h2h.matches === 1 ? "" : "es"}` : "No direct record is being used."}</small>
-      </section>
+      ${compareHeadToHeadGrid(players)}
       <section class="archive-panel compare-stat-table">
-        <header class="archive-panel-heading"><div><p class="archive-kicker">Side-by-side records</p><h2>Career, format, and current form</h2></div></header>
-        <div class="compare-stat-head"><span>${escapeHtml(left.name)}</span><span>Metric</span><span>${escapeHtml(right.name)}</span></div>
-        <div class="compare-stat-rows">
-          ${compareValueRow("Current Elo", left.rating, right.rating)}
-          ${compareValueRow("Peak Elo", left.peakRating, right.peakRating)}
-          ${compareValueRow("Tournament wins", left.wins, right.wins)}
-          ${compareValueRow("Finals", `${left.finals} (${left.finalWins}–${left.finalLosses})`, `${right.finals} (${right.finalWins}–${right.finalLosses})`, { leftCompare: left.finals, rightCompare: right.finals })}
-          ${compareValueRow("Match record", `${left.matchWins}–${left.matchLosses} (${fixed(left.matchWinRate)}%)`, `${right.matchWins}–${right.matchLosses} (${fixed(right.matchWinRate)}%)`, { leftCompare: finiteNumber(left.matchWinRate), rightCompare: finiteNumber(right.matchWinRate) })}
-          ${compareValueRow("1v1", formatRecord(left.oneVOne), formatRecord(right.oneVOne), { leftCompare: left.oneVOne.match.wins - left.oneVOne.match.losses, rightCompare: right.oneVOne.match.wins - right.oneVOne.match.losses })}
-          ${compareValueRow("2v2 + 3v3", formatRecord(left.grouped), formatRecord(right.grouped), { leftCompare: left.grouped.match.wins - left.grouped.match.losses, rightCompare: right.grouped.match.wins - right.grouped.match.losses })}
-          ${compareValueRow("TBC2", formatRecord(left.tbc2.overall), formatRecord(right.tbc2.overall), { leftCompare: left.tbc2.overall.wins, rightCompare: right.tbc2.overall.wins })}
-          ${compareValueRow("Last 365 days", formatRecord(latestLeft), formatRecord(latestRight), { leftCompare: latestLeft.wins, rightCompare: latestRight.wins })}
+        <header class="archive-panel-heading"><div><p class="archive-kicker">Multi-player records</p><h2>Career, format, and current form</h2></div></header>
+        <div class="compare-table-scroll">
+          <table class="compare-multi-table">
+            <thead><tr><th>Metric</th>${players.map((player) => `<th>${escapeHtml(player.name)}</th>`).join("")}</tr></thead>
+            <tbody>
+              ${compareTableRow("Current Elo", players, (player) => player.rating, (left, right) => compareNumbers(left.rating, right.rating))}
+              ${compareTableRow("Peak Elo", players, (player) => player.peakRating, (left, right) => compareNumbers(left.peakRating, right.peakRating))}
+              ${compareTableRow("Tournament wins", players, (player) => player.wins, (left, right) => compareNumbers(left.wins, right.wins))}
+              ${compareTableRow("Finals", players, (player) => `${player.finals} (${player.finalWins}–${player.finalLosses})`, compareFinalRecords)}
+              ${compareTableRow("Match record", players, (player) => `${player.matchWins}–${player.matchLosses} (${fixed(player.matchWinRate)}%)`, compareMatchRecords)}
+              ${compareTableRow("1v1", players, (player) => formatRecord(player.oneVOne), (left, right) => compareFormatQuality(left.oneVOne, right.oneVOne))}
+              ${compareTableRow("2v2 + 3v3", players, (player) => formatRecord(player.grouped), (left, right) => compareFormatQuality(left.grouped, right.grouped))}
+              ${compareTableRow("TBC2", players, (player) => formatRecord(player.tbc2.overall), (left, right) => compareFormatQuality(left.tbc2.overall, right.tbc2.overall))}
+              ${compareTableRow("Last 365 days", players, (player) => formatRecord(latestStats(player)), (left, right) => compareFormatQuality(latestStats(left), latestStats(right)))}
+            </tbody>
+          </table>
         </div>
       </section>
     `;
     void hydrateAvatars(elements.compareResults);
   }
 
-  function applyCompareFromRoute(route) {
+  function compareIdsFromRoute(route) {
     const query = route.includes("?") ? new URLSearchParams(route.slice(route.indexOf("?") + 1)) : new URLSearchParams();
-    const left = state.data.players.find((player) => String(player.id) === query.get("a"));
-    const right = state.data.players.find((player) => String(player.id) === query.get("b"));
-    if (left) elements.comparePlayerA.value = left.name;
-    if (right) elements.comparePlayerB.value = right.name;
-    if (left && right) {
+    const listed = String(query.get("players") || "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean);
+    if (listed.length) return listed.slice(0, 8);
+    return [query.get("a"), query.get("b")].filter(Boolean);
+  }
+
+  function applyCompareFromRoute(route) {
+    const ids = compareIdsFromRoute(route);
+    setCompareFieldCount(ids.length || 2);
+    const inputs = compareInputs();
+    const players = ids.map((id) =>
+      state.data.players.find((player) => String(player.id) === String(id)));
+    inputs.forEach((input, index) => {
+      input.value = players[index]?.name || "";
+    });
+    const uniqueIds = new Set(players.filter(Boolean).map((player) => String(player.id)));
+    if (players.length >= 2 && players.every(Boolean) && uniqueIds.size === players.length) {
       elements.compareStatus.textContent = "";
-      renderCompare(left, right);
+      renderCompare(players);
     } else {
+      state.comparePlayers = [];
       elements.compareResults.innerHTML = "";
-      elements.compareStatus.textContent = "Choose two Roblox identities to compare their stored records.";
+      elements.compareStatus.textContent = "Choose at least two different Roblox identities to compare their stored records.";
     }
   }
 
   function runComparison() {
-    const left = playerFromCompareInput(elements.comparePlayerA.value);
-    const right = playerFromCompareInput(elements.comparePlayerB.value);
-    if (!left || !right) {
+    const players = compareInputs().map((input) => playerFromCompareInput(input.value));
+    if (players.some((player) => !player)) {
+      state.comparePlayers = [];
       elements.compareResults.innerHTML = "";
-      elements.compareStatus.textContent = "Choose two names from the player database.";
+      elements.compareStatus.textContent = "Choose every name from the player database.";
       return;
     }
-    if (left.id === right.id) {
+    if (new Set(players.map((player) => String(player.id))).size !== players.length) {
+      state.comparePlayers = [];
       elements.compareResults.innerHTML = "";
-      elements.compareStatus.textContent = "Choose two different players.";
+      elements.compareStatus.textContent = "Choose different players in every field.";
       return;
     }
-    const route = `/compare?a=${encodeURIComponent(left.id)}&b=${encodeURIComponent(right.id)}`;
+    const route = `/compare?players=${players.map((player) => encodeURIComponent(player.id)).join(",")}`;
     if (window.location.hash === `#${route}`) applyRoute(route);
     else window.location.hash = route;
   }
@@ -806,11 +1503,16 @@
       if (!response.ok) throw new Error(`Archive data returned ${response.status}`);
       state.data = await response.json();
       populateYears();
-      elements.comparePlayerOptions.innerHTML = state.data.players
+      state.compareRankedPlayers = state.data.players
         .slice()
-        .sort((left, right) => left.name.localeCompare(right.name))
-        .map((player) => `<option value="${escapeHtml(player.name)}"></option>`)
-        .join("");
+        .sort((left, right) =>
+          finiteNumber(right.wins) - finiteNumber(left.wins)
+          || finiteNumber(right.matchWins) - finiteNumber(left.matchWins)
+          || finiteNumber(right.finals) - finiteNumber(left.finals)
+          || finiteNumber(left.entries) - finiteNumber(right.entries)
+          || left.name.localeCompare(right.name));
+      state.compareWinRanks = new Map(state.compareRankedPlayers
+        .map((player, index) => [String(player.id), index + 1]));
       renderHome();
       if (isArchiveRoute(state.route)) applyRoute(state.route);
     } catch (error) {
@@ -824,11 +1526,9 @@
   }
   for (const input of [elements.playersSearch, elements.playersEra, elements.playersTeamSize]) {
     input.addEventListener("input", () => {
-      state.playerPage = 1;
       renderPlayers();
     });
     input.addEventListener("change", () => {
-      state.playerPage = 1;
       renderPlayers();
     });
   }
@@ -843,32 +1543,19 @@
   });
   elements.playersSortDirection.addEventListener("click", () => {
     state.playerSortDirection = state.playerSortDirection === "desc" ? "asc" : "desc";
-    state.playerPage = 1;
     renderPlayers();
   });
-  elements.playersPreviousPage.addEventListener("click", () => {
-    state.playerPage = Math.max(1, state.playerPage - 1);
-    renderPlayers();
-  });
-  elements.playersNextPage.addEventListener("click", () => {
-    state.playerPage += 1;
-    renderPlayers();
+  elements.playersTableWrap.addEventListener("scroll", () => {
+    const table = elements.playersTableWrap;
+    if (table.scrollTop + table.clientHeight >= table.scrollHeight - 180) {
+      appendPlayerBatch();
+    }
   });
   elements.compareRunButton.addEventListener("click", runComparison);
-  elements.compareSwapButton.addEventListener("click", () => {
-    const current = elements.comparePlayerA.value;
-    elements.comparePlayerA.value = elements.comparePlayerB.value;
-    elements.comparePlayerB.value = current;
-    if (elements.comparePlayerA.value && elements.comparePlayerB.value) runComparison();
+  elements.compareAddPlayerButton.addEventListener("click", () => {
+    const input = addComparePlayerField();
+    input?.focus();
   });
-  for (const input of [elements.comparePlayerA, elements.comparePlayerB]) {
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        runComparison();
-      }
-    });
-  }
   elements.globalSearch.addEventListener("input", renderGlobalSearch);
   elements.globalSearch.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
@@ -884,6 +1571,11 @@
     elements.globalSearch.value = "";
   });
   document.addEventListener("click", (event) => {
+    const exportButton = event.target.closest("[data-export-kind][data-export-format]");
+    if (exportButton) {
+      handleArchiveExport(exportButton.dataset.exportKind, exportButton.dataset.exportFormat);
+      return;
+    }
     if (!event.target.closest(".global-search")) elements.globalSearchResults.hidden = true;
   });
 
@@ -892,5 +1584,6 @@
     initialize,
     isArchiveRoute,
   };
+  setCompareFieldCount(2);
   void initialize();
 })(typeof globalThis !== "undefined" ? globalThis : window);
