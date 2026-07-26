@@ -9,13 +9,30 @@ const state = {
   forecastMode: "balanced",
   bracketScaleMode: "auto",
   bracketScale: 1,
+  spectatorMode: false,
+  spectatorPreviousScaleMode: "auto",
+  predictionRandom: null,
   sourceUrl: "",
   exactRounds: null,
   headToHead: new Map(),
+  overrides: new Map(),
+  savedScenarios: [],
+  explanationMatches: [],
+  selectedExplanationMatch: 0,
+  teamSynergy: {
+    pairs: new Map(),
+    rosters: new Map(),
+    pairCount: 0,
+  },
   seriesLengths: [],
   chanceCache: new Map(),
   backtest: null,
-  activeView: "tournament",
+  activeView: "archive",
+  share: {
+    tournament: null,
+    duel: null,
+    appliedTournamentRoute: "",
+  },
   duel: {
     format: "1v1",
     rosters: { a: [null], b: [null] },
@@ -33,12 +50,25 @@ const duelControls = new Map();
 // An entrant without a resolved historical identity starts below the recorded field.
 const UNMATCHED_PLAYER_RATING = 900;
 const DUEL_SUGGESTION_PAGE_SIZE = 24;
+const OVERRIDE_STORAGE_KEY = "tbc-predictor-overrides-v1";
+const SCENARIO_STORAGE_KEY = "tbc-predictor-scenarios-v1";
+const MAX_SAVED_SCENARIOS = 12;
+const OVERRIDE_PRESETS = Object.freeze({
+  none: { label: "No adjustment", adjustment: 0 },
+  active: { label: "Currently active", adjustment: 45 },
+  underrated: { label: "Underrated", adjustment: 70 },
+  washed: { label: "Washed", adjustment: -90 },
+  carried: { label: "Likely carried", adjustment: -70 },
+  custom: { label: "Custom", adjustment: 0 },
+});
 
 const elements = {
   appNavigationButtons: [...document.querySelectorAll("[data-app-view]")],
+  archiveWorkspace: document.querySelector("#archiveWorkspace"),
   tournamentWorkspace: document.querySelector("#tournamentWorkspace"),
   duelWorkspace: document.querySelector("#duelWorkspace"),
   databaseStatus: document.querySelector("#databaseStatus"),
+  databaseStatusText: document.querySelector("#databaseStatusText"),
   bracketForm: document.querySelector("#bracketForm"),
   bracketUrl: document.querySelector("#bracketUrl"),
   loadButton: document.querySelector("#loadButton"),
@@ -46,15 +76,20 @@ const elements = {
   entrantsInput: document.querySelector("#entrantsInput"),
   entrantCount: document.querySelector("#entrantCount"),
   resolutionSummary: document.querySelector("#resolutionSummary"),
+  overrideSettings: document.querySelector("#overrideSettings"),
+  overrideSummary: document.querySelector("#overrideSummary"),
+  overrideList: document.querySelector("#overrideList"),
+  resetOverridesButton: document.querySelector("#resetOverridesButton"),
   competitionType: document.querySelector("#competitionType"),
   competitionNote: document.querySelector("#competitionNote"),
   forecastModeInputs: [...document.querySelectorAll('input[name="forecastMode"]')],
   seriesSettings: document.querySelector("#seriesSettings"),
   seriesControls: document.querySelector("#seriesControls"),
   predictButton: document.querySelector("#predictButton"),
+  scenarioName: document.querySelector("#scenarioName"),
+  saveScenarioButton: document.querySelector("#saveScenarioButton"),
+  savedScenarioList: document.querySelector("#savedScenarioList"),
   clearButton: document.querySelector("#clearButton"),
-  recentSection: document.querySelector("#recentSection"),
-  recentLinks: document.querySelector("#recentLinks"),
   emptyState: document.querySelector("#emptyState"),
   predictionView: document.querySelector("#predictionView"),
   predictionKicker: document.querySelector("#predictionKicker"),
@@ -64,6 +99,10 @@ const elements = {
   championOdds: document.querySelector("#championOdds"),
   predictionConfidenceBadge: document.querySelector("#predictionConfidenceBadge"),
   predictionConfidenceDetail: document.querySelector("#predictionConfidenceDetail"),
+  predictionCopyLinkButton: document.querySelector("#predictionCopyLinkButton"),
+  predictionExportButton: document.querySelector("#predictionExportButton"),
+  spectatorButton: document.querySelector("#spectatorButton"),
+  spectatorExitButton: document.querySelector("#spectatorExitButton"),
   bracketSummary: document.querySelector("#bracketSummary"),
   bracketScroll: document.querySelector("#bracketScroll"),
   bracketStage: document.querySelector("#bracketStage"),
@@ -72,6 +111,11 @@ const elements = {
   bracketTab: document.querySelector('[data-view="bracket"]'),
   bracketScaleButtons: [...document.querySelectorAll("[data-bracket-scale]")],
   fieldTableBody: document.querySelector("#fieldTableBody"),
+  explanationTab: document.querySelector("#explanationTab"),
+  explanationTitle: document.querySelector("#explanationTitle"),
+  explanationMatchSelect: document.querySelector("#explanationMatchSelect"),
+  explanationProbability: document.querySelector("#explanationProbability"),
+  explanationGrid: document.querySelector("#explanationGrid"),
   backtestTab: document.querySelector("#backtestTab"),
   backtestScope: document.querySelector("#backtestScope"),
   backtestAccuracy: document.querySelector("#backtestAccuracy"),
@@ -93,6 +137,9 @@ const elements = {
   duelTeamCountA: document.querySelector("#duelTeamCountA"),
   duelTeamCountB: document.querySelector("#duelTeamCountB"),
   duelResetButton: document.querySelector("#duelResetButton"),
+  duelShareActions: document.querySelector("#duelShareActions"),
+  duelCopyLinkButton: document.querySelector("#duelCopyLinkButton"),
+  duelExportButton: document.querySelector("#duelExportButton"),
   duelSwapButton: document.querySelector("#duelSwapButton"),
   duelBestOfInputs: [...document.querySelectorAll('input[name="duelBestOf"]')],
   duelBuilderStatus: document.querySelector("#duelBuilderStatus"),
@@ -346,16 +393,24 @@ function resolveEntrant(raw, seed) {
     }
   }
 
-  const memberRatings = players.map((player) => {
-    if (expected === 1) return playerRating(player);
-    const groupedRating = playerRating(player, state.format);
-    const oneVOneRating = playerRating(player, "1v1");
+  const memberRating = (player, adjusted = true) => {
+    const ratingFor = adjusted ? playerRating : basePlayerRating;
+    if (expected === 1) return ratingFor(player);
+    const groupedRating = ratingFor(player, state.format);
+    const oneVOneRating = ratingFor(player, "1v1");
     // Individual skill carries across formats, while team results still matter most.
     return groupedRating * 0.6 + oneVOneRating * 0.4;
-  });
+  };
+  const memberRatings = players.map((player) => memberRating(player, true));
+  const baseMemberRatings = players.map((player) => memberRating(player, false));
   const missing = Math.max(0, expected - memberRatings.length);
   const rosterRatings = [...memberRatings, ...Array(missing).fill(UNMATCHED_PLAYER_RATING)];
-  const rating = globalThis.TbcDuelCore.teamRating(rosterRatings, state.format, UNMATCHED_PLAYER_RATING);
+  const baseRosterRatings = [...baseMemberRatings, ...Array(missing).fill(UNMATCHED_PLAYER_RATING)];
+  const baseRating = globalThis.TbcDuelCore.teamRating(rosterRatings, state.format, UNMATCHED_PLAYER_RATING);
+  const unadjustedRating = globalThis.TbcDuelCore.teamRating(baseRosterRatings, state.format, UNMATCHED_PLAYER_RATING);
+  const synergy = teammateSynergyForPlayers(players, state.format);
+  const rating = baseRating + synergy.adjustment;
+  const ratingWithoutOverrides = unadjustedRating + synergy.adjustment;
   return {
     id: `entrant-${seed}`,
     seed: seed + 1,
@@ -363,6 +418,9 @@ function resolveEntrant(raw, seed) {
     players,
     expected,
     rating: Math.round(rating),
+    baseRating: Math.round(ratingWithoutOverrides),
+    overrideAdjustment: Math.round(rating - ratingWithoutOverrides),
+    synergy,
     known: Math.min(players.length, expected),
   };
 }
@@ -371,8 +429,42 @@ function ratingInfluence() {
   return state.forecastMode === "upsets" ? 0.75 : 1;
 }
 
-function playerRating(player, format = state.format) {
+function createPredictionSeed() {
+  try {
+    const values = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(values);
+    return values[0] || 1;
+  } catch {
+    return (Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0 || 1;
+  }
+}
+
+function seededPredictionRandom(seed) {
+  let value = Number(seed) >>> 0;
+  return () => {
+    value += 0x6D2B79F5;
+    let result = value;
+    result = Math.imul(result ^ result >>> 15, result | 1);
+    result ^= result + Math.imul(result ^ result >>> 7, result | 61);
+    return ((result ^ result >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function predictionRandom() {
+  return state.predictionRandom ? state.predictionRandom() : Math.random();
+}
+
+function basePlayerRating(player, format = state.format) {
   return globalThis.TbcRatingCore.playerRating(player, { format });
+}
+
+function overrideAdjustment(player) {
+  const entry = state.overrides.get(playerIdentityKey(player));
+  return Number(entry?.adjustment) || 0;
+}
+
+function playerRating(player, format = state.format) {
+  return Math.max(650, Math.min(1700, basePlayerRating(player, format) + overrideAdjustment(player)));
 }
 
 function entrantFormatStats(entrant) {
@@ -381,9 +473,14 @@ function entrantFormatStats(entrant) {
     wins: 0,
     finals: 0,
     top4: 0,
+    matchWins: 0,
+    matchLosses: 0,
+    tbc2Played: 0,
     tbc2Wins: 0,
     tbc2Finals: 0,
     tbc2Top4: 0,
+    tbc2MatchWins: 0,
+    tbc2MatchLosses: 0,
     tierRating: null,
   };
   if (!entrant?.players?.length) return empty;
@@ -396,9 +493,14 @@ function entrantFormatStats(entrant) {
     total.wins += selected?.wins || 0;
     total.finals += selected?.finals || 0;
     total.top4 += selected?.top4 || 0;
+    total.matchWins += selected?.match?.wins || 0;
+    total.matchLosses += selected?.match?.losses || 0;
+    total.tbc2Played += recent?.played || 0;
     total.tbc2Wins += recent?.wins || 0;
     total.tbc2Finals += recent?.finals || 0;
     total.tbc2Top4 += recent?.top4 || 0;
+    total.tbc2MatchWins += recent?.match?.wins || 0;
+    total.tbc2MatchLosses += recent?.match?.losses || 0;
     const tierRating = globalThis.TbcRatingCore.communityTierRating(player.communityTier);
     if (Number.isFinite(tierRating)) {
       tierRatingTotal += tierRating;
@@ -410,9 +512,14 @@ function entrantFormatStats(entrant) {
     wins: 0,
     finals: 0,
     top4: 0,
+    matchWins: 0,
+    matchLosses: 0,
+    tbc2Played: 0,
     tbc2Wins: 0,
     tbc2Finals: 0,
     tbc2Top4: 0,
+    tbc2MatchWins: 0,
+    tbc2MatchLosses: 0,
   });
   const rosterSize = Math.max(1, entrant.expected || entrant.players.length);
   return {
@@ -420,9 +527,14 @@ function entrantFormatStats(entrant) {
     wins: stats.wins / rosterSize,
     finals: stats.finals / rosterSize,
     top4: stats.top4 / rosterSize,
+    matchWins: stats.matchWins / rosterSize,
+    matchLosses: stats.matchLosses / rosterSize,
+    tbc2Played: stats.tbc2Played / rosterSize,
     tbc2Wins: stats.tbc2Wins / rosterSize,
     tbc2Finals: stats.tbc2Finals / rosterSize,
     tbc2Top4: stats.tbc2Top4 / rosterSize,
+    tbc2MatchWins: stats.tbc2MatchWins / rosterSize,
+    tbc2MatchLosses: stats.tbc2MatchLosses / rosterSize,
     tierRating: tierRatingCount ? tierRatingTotal / tierRatingCount : null,
   };
 }
@@ -430,6 +542,131 @@ function entrantFormatStats(entrant) {
 function playerIdentityKey(player) {
   if (!player) return "";
   return player.userId ? `u:${player.userId}` : `n:${normalizeName(player.name)}`;
+}
+
+function normalizedOverride(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const preset = Object.hasOwn(OVERRIDE_PRESETS, entry.preset) ? entry.preset : "custom";
+  if (preset === "none") return null;
+  const presetAdjustment = OVERRIDE_PRESETS[preset]?.adjustment || 0;
+  const adjustment = Math.max(-250, Math.min(250, Math.round(
+    preset === "custom" ? Number(entry.adjustment) || 0 : presetAdjustment,
+  )));
+  if (!adjustment) return null;
+  return { preset, adjustment };
+}
+
+function persistOverrides() {
+  try {
+    localStorage.setItem(OVERRIDE_STORAGE_KEY, JSON.stringify([...state.overrides.entries()]));
+  } catch {
+    // Private adjustments remain active for this tab when storage is unavailable.
+  }
+}
+
+function loadOverrides(entries = null) {
+  let source = entries;
+  if (!Array.isArray(source)) {
+    try {
+      source = JSON.parse(localStorage.getItem(OVERRIDE_STORAGE_KEY) || "[]");
+    } catch {
+      source = [];
+    }
+  }
+  state.overrides = new Map();
+  for (const item of source || []) {
+    if (!Array.isArray(item) || !item[0]) continue;
+    const value = normalizedOverride(item[1]);
+    if (value) state.overrides.set(String(item[0]), value);
+  }
+  state.chanceCache.clear();
+}
+
+function commitOverride(player, preset, adjustment = 0) {
+  const key = playerIdentityKey(player);
+  if (!key) return;
+  const value = normalizedOverride({ preset, adjustment });
+  if (value) state.overrides.set(key, value);
+  else state.overrides.delete(key);
+  persistOverrides();
+  state.chanceCache.clear();
+  parseEntrants({ preserveExact: true });
+  if (!elements.predictionView.hidden) runPrediction({ scrollToResults: false });
+  if (state.activeView === "duel") updateDuelMatchup();
+}
+
+function renderOverrideControls() {
+  const uniquePlayers = new Map();
+  state.entrants.forEach((entrant) => entrant.players.forEach((player) => {
+    uniquePlayers.set(playerIdentityKey(player), player);
+  }));
+  elements.overrideSettings.hidden = uniquePlayers.size === 0;
+  elements.overrideList.replaceChildren();
+  const activeVisible = [...uniquePlayers.keys()].filter((key) => state.overrides.has(key)).length;
+  elements.overrideSummary.textContent = activeVisible ? `${activeVisible} active` : "None active";
+
+  for (const [key, player] of uniquePlayers) {
+    const row = document.createElement("div");
+    row.className = "override-row";
+    const identity = document.createElement("div");
+    identity.className = "override-player";
+    const avatar = document.createElement("span");
+    avatar.className = "player-monogram";
+    loadPlayerAvatar(avatar, player);
+    const name = document.createElement("span");
+    name.textContent = player.name;
+    identity.append(avatar, name);
+
+    const control = document.createElement("div");
+    control.className = "override-control";
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", `Temporary adjustment for ${player.name}`);
+    const current = state.overrides.get(key);
+    Object.entries(OVERRIDE_PRESETS).forEach(([value, preset]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      const signed = preset.adjustment > 0 ? `+${preset.adjustment}` : String(preset.adjustment || "");
+      option.textContent = signed ? `${preset.label} (${signed})` : preset.label;
+      option.selected = (current?.preset || "none") === value;
+      select.append(option);
+    });
+    const custom = document.createElement("input");
+    custom.type = "number";
+    custom.min = "-250";
+    custom.max = "250";
+    custom.step = "5";
+    custom.value = String(current?.adjustment || 0);
+    custom.hidden = current?.preset !== "custom";
+    custom.setAttribute("aria-label", `Custom rating adjustment for ${player.name}`);
+    select.addEventListener("change", () => {
+      if (select.value === "custom") {
+        custom.hidden = false;
+        custom.focus();
+        return;
+      }
+      commitOverride(player, select.value);
+    });
+    custom.addEventListener("change", () => commitOverride(player, "custom", custom.value));
+    control.append(select, custom);
+    row.append(identity, control);
+    elements.overrideList.append(row);
+  }
+}
+
+function teammateSynergyForPlayers(players, format = state.format) {
+  return globalThis.TbcDuelCore.teamSynergy({
+    pairRecords: state.teamSynergy.pairs,
+    rosterRecords: state.teamSynergy.rosters,
+    memberKeys: (players || []).map(playerIdentityKey).filter(Boolean),
+    format,
+  });
+}
+
+function displaySynergy(synergy) {
+  const adjustment = Number(synergy?.adjustment) || 0;
+  const prefix = adjustment > 0 ? "+" : "";
+  if (!synergy?.recordedPairs) return "No recorded teammate history";
+  return `${prefix}${adjustment.toFixed(1)} rating | ${synergy.recordedPairs}/${synergy.totalPairs} teammate pairs | ${synergy.pairMatchSamples} pair-match samples`;
 }
 
 function headToHeadRecord(a, b) {
@@ -479,6 +716,7 @@ function parseEntrants({ preserveExact = false } = {}) {
     strong.textContent = `${known}/${expected} player identities matched`;
     elements.resolutionSummary.append(strong, document.createTextNode(known < expected ? " · unmatched names use a provisional rating" : " · ready to simulate"));
   }
+  renderOverrideControls();
   renderSeriesControls();
 }
 
@@ -559,7 +797,24 @@ function gameProbability(a, b, roundIndex = 0) {
   if (state.chanceCache.has(directKey)) return state.chanceCache.get(directKey);
   const reverseKey = `${state.format}|${state.forecastMode}|${b.id}|${a.id}`;
   if (state.chanceCache.has(reverseKey)) return 1 - state.chanceCache.get(reverseKey);
-  const chance = globalThis.TbcRatingCore.gameProbability({
+  const chance = gameProbabilityBreakdown(a, b).probability;
+  state.chanceCache.set(directKey, chance);
+  return chance;
+}
+
+function gameProbabilityBreakdown(a, b) {
+  if (!a || !b) {
+    return {
+      probability: a ? 1 : 0,
+      ratingDifference: (a?.rating || 0) - (b?.rating || 0),
+      adjustedDifference: (a?.rating || 0) - (b?.rating || 0),
+      titleMismatch: 0,
+      headToHead: 0,
+      tierMatchup: 0,
+      capped: false,
+    };
+  }
+  return globalThis.TbcRatingCore.gameProbabilityBreakdown({
     aRating: a.rating,
     bRating: b.rating,
     aStats: entrantFormatStats(a),
@@ -568,8 +823,6 @@ function gameProbability(a, b, roundIndex = 0) {
     format: state.format,
     influence: ratingInfluence(),
   });
-  state.chanceCache.set(directKey, chance);
-  return chance;
 }
 
 function seriesWinProbability(gameChance, bestOf) {
@@ -738,7 +991,7 @@ function playMatch(a, b, random = false, roundIndex = 0) {
 
   if (random) {
     while (aScore < winsNeeded && bScore < winsNeeded) {
-      if (Math.random() < gameChance) aScore += 1;
+      if (predictionRandom() < gameChance) aScore += 1;
       else bScore += 1;
     }
   } else if (gameChance >= 0.5) {
@@ -1152,8 +1405,8 @@ function projectDoubleElimination(entrants, random = false, details = true) {
 }
 
 function normalRandom() {
-  const left = Math.max(Number.EPSILON, Math.random());
-  const right = Math.max(Number.EPSILON, Math.random());
+  const left = Math.max(Number.EPSILON, predictionRandom());
+  const right = Math.max(Number.EPSILON, predictionRandom());
   return Math.sqrt(-2 * Math.log(left)) * Math.cos(2 * Math.PI * right);
 }
 
@@ -1388,6 +1641,10 @@ function bracketScaleFor(naturalWidth, naturalHeight) {
   const viewport = elements.bracketScroll.getBoundingClientRect();
   const availableWidth = Math.max(240, viewport.width - 10);
   const availableHeight = Math.max(260, window.innerHeight - viewport.top - 24);
+  if (state.spectatorMode) {
+    const spectatorFitScale = Math.min(1.6, availableWidth / naturalWidth, availableHeight / naturalHeight);
+    return Math.max(0.06, spectatorFitScale);
+  }
   const fitScale = Math.min(1, availableWidth / naturalWidth, availableHeight / naturalHeight);
 
   if (state.bracketScaleMode === "compact") {
@@ -1414,6 +1671,42 @@ function applyBracketScale() {
   elements.bracketStage.style.height = `${Math.ceil(naturalHeight * scale)}px`;
   state.bracketScale = scale;
   updateBracketScaleButtons();
+}
+
+async function enterSpectatorMode() {
+  if (elements.predictionView.hidden || state.spectatorMode) return;
+  activatePredictionView("bracket");
+  state.spectatorPreviousScaleMode = state.bracketScaleMode;
+  state.bracketScaleMode = "auto";
+  state.spectatorMode = true;
+  document.body.classList.add("spectator-mode");
+  elements.spectatorExitButton.hidden = false;
+  elements.spectatorButton.setAttribute("aria-pressed", "true");
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    }
+  } catch {
+    // The clean view still works when the browser blocks fullscreen permission.
+  }
+  window.requestAnimationFrame(applyBracketScale);
+}
+
+async function exitSpectatorMode({ leaveFullscreen = true } = {}) {
+  if (!state.spectatorMode) return;
+  state.spectatorMode = false;
+  document.body.classList.remove("spectator-mode");
+  elements.spectatorExitButton.hidden = true;
+  elements.spectatorButton.setAttribute("aria-pressed", "false");
+  state.bracketScaleMode = state.spectatorPreviousScaleMode || "auto";
+  if (leaveFullscreen && document.fullscreenElement && document.exitFullscreen) {
+    try {
+      await document.exitFullscreen();
+    } catch {
+      // Restore the normal layout even if the browser owns fullscreen state.
+    }
+  }
+  window.requestAnimationFrame(applyBracketScale);
 }
 
 function drawBracketConnectors(cardGrid) {
@@ -1662,6 +1955,183 @@ function renderField(odds) {
   }
 }
 
+function explanationRoundLabel(round, roundIndex, totalRounds) {
+  if (round?.title) return round.title;
+  return roundName(roundIndex, totalRounds);
+}
+
+function collectExplanationMatches(projected) {
+  const rounds = projected.rounds || [];
+  const result = [];
+  rounds.forEach((round, roundIndex) => {
+    const matches = Array.isArray(round) ? round : round.matches || [];
+    matches.forEach((match, matchIndex) => {
+      if (!match.a || !match.b) return;
+      result.push({
+        match,
+        roundIndex,
+        matchIndex,
+        label: `${explanationRoundLabel(round, roundIndex, rounds.length)}: ${match.a.raw} vs ${match.b.raw}`,
+      });
+    });
+  });
+  return result;
+}
+
+function entrantActivityEvidence(entrant) {
+  const evidence = entrant.players.map((player) => playerConfidenceEvidence(player));
+  const inactivityDays = evidence.length
+    ? Math.round(evidence.reduce((sum, item) => sum + item.inactivityDays, 0) / evidence.length)
+    : 1825;
+  const group = state.format === "1v1" ? "oneVOne" : "grouped";
+  const lastPlayed = entrant.players
+    .map((player) => player.activity?.[group]?.lastPlayed || "")
+    .filter(Boolean)
+    .sort()
+    .at(-1) || "";
+  return { inactivityDays, lastPlayed };
+}
+
+function entrantUncertaintyEvidence(entrant) {
+  const evidence = entrant.players.map((player) => playerConfidenceEvidence(player));
+  const missing = Math.max(0, entrant.expected - evidence.length);
+  for (let index = 0; index < missing; index += 1) {
+    evidence.push({ ratedMatches: 0, uncertainty: 1, inactivityDays: 1825 });
+  }
+  const divisor = Math.max(1, evidence.length);
+  return {
+    ratedMatches: evidence.reduce((sum, item) => sum + item.ratedMatches, 0) / divisor,
+    uncertainty: evidence.reduce((sum, item) => sum + item.uncertainty, 0) / divisor,
+    known: entrant.known,
+    expected: entrant.expected,
+  };
+}
+
+function signedRating(value) {
+  const rounded = Math.round(Number(value) || 0);
+  return `${rounded > 0 ? "+" : ""}${rounded}`;
+}
+
+function compactStat(value) {
+  const number = Number(value) || 0;
+  return Number.isInteger(number) ? String(number) : number.toFixed(1);
+}
+
+function appendExplanationFactor(label, headline, detail) {
+  const factor = document.createElement("article");
+  factor.className = "explanation-factor";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const value = document.createElement("strong");
+  value.textContent = headline;
+  const copy = document.createElement("p");
+  copy.textContent = detail;
+  factor.append(name, value, copy);
+  elements.explanationGrid.append(factor);
+}
+
+function renderExplanationMatch(index = state.selectedExplanationMatch) {
+  const selected = state.explanationMatches[index] || state.explanationMatches.at(-1);
+  if (!selected) return;
+  state.selectedExplanationMatch = state.explanationMatches.indexOf(selected);
+  elements.explanationMatchSelect.value = String(state.selectedExplanationMatch);
+  const { match, roundIndex } = selected;
+  const breakdown = gameProbabilityBreakdown(match.a, match.b);
+  const bestOf = seriesLengthForRound(roundIndex);
+  const aSeriesChance = seriesWinProbability(breakdown.probability, bestOf);
+  const aFavored = aSeriesChance >= 0.5;
+  const favorite = aFavored ? match.a : match.b;
+  const opponent = aFavored ? match.b : match.a;
+  const favoriteChance = aFavored ? aSeriesChance : 1 - aSeriesChance;
+  const favoriteGameChance = aFavored ? breakdown.probability : 1 - breakdown.probability;
+  const direction = aFavored ? 1 : -1;
+  const favoriteStats = entrantFormatStats(favorite);
+  const opponentStats = entrantFormatStats(opponent);
+  const favoriteActivity = entrantActivityEvidence(favorite);
+  const opponentActivity = entrantActivityEvidence(opponent);
+  const favoriteUncertainty = entrantUncertaintyEvidence(favorite);
+  const opponentUncertainty = entrantUncertaintyEvidence(opponent);
+  const record = headToHeadRecord(favorite, opponent);
+  const confidence = matchConfidence(favorite, opponent, favoriteChance);
+
+  elements.explanationTitle.textContent = `${favorite.raw} over ${opponent.raw}`;
+  elements.explanationProbability.replaceChildren();
+  const probabilityHeader = document.createElement("div");
+  probabilityHeader.className = "explanation-probability-header";
+  const matchup = document.createElement("strong");
+  matchup.textContent = `${favorite.raw} vs ${opponent.raw}`;
+  const chance = document.createElement("span");
+  chance.textContent = percentage(favoriteChance);
+  probabilityHeader.append(matchup, chance);
+  const track = document.createElement("div");
+  track.className = "explanation-probability-track";
+  const favoriteBar = document.createElement("i");
+  favoriteBar.style.width = `${favoriteChance * 100}%`;
+  const opponentBar = document.createElement("i");
+  opponentBar.style.width = `${(1 - favoriteChance) * 100}%`;
+  track.append(favoriteBar, opponentBar);
+  const meta = document.createElement("small");
+  meta.textContent = `BO${bestOf} series | ${percentage(favoriteGameChance)} per game | ${confidence.label} confidence (${confidence.score}/100)`;
+  elements.explanationProbability.append(probabilityHeader, track, meta);
+
+  elements.explanationGrid.replaceChildren();
+  const modelShift = direction * (breakdown.titleMismatch + breakdown.headToHead + breakdown.tierMatchup);
+  appendExplanationFactor(
+    "Predictor rating",
+    `${favorite.rating} vs ${opponent.rating} (${signedRating(favorite.rating - opponent.rating)})`,
+    `Temporary adjustments: ${signedRating(favorite.overrideAdjustment)} vs ${signedRating(opponent.overrideAdjustment)}. Matchup shift: ${signedRating(modelShift)}; final edge: ${signedRating(direction * breakdown.adjustedDifference)} on a ${Math.round(breakdown.scale)}-point scale${breakdown.capped ? "; probability cap applied" : ""}.`,
+  );
+  appendExplanationFactor(
+    "Recent activity",
+    `${favoriteActivity.inactivityDays}d vs ${opponentActivity.inactivityDays}d inactive`,
+    `Last recorded: ${displayDate(favoriteActivity.lastPlayed)} vs ${displayDate(opponentActivity.lastPlayed)}.`,
+  );
+  appendExplanationFactor(
+    "TBC2 performance",
+    `${compactStat(favoriteStats.tbc2Wins)} wins vs ${compactStat(opponentStats.tbc2Wins)}`,
+    `Finals ${compactStat(favoriteStats.tbc2Finals)}-${compactStat(opponentStats.tbc2Finals)}; top 4s ${compactStat(favoriteStats.tbc2Top4)}-${compactStat(opponentStats.tbc2Top4)}; match wins ${compactStat(favoriteStats.tbc2MatchWins)}-${compactStat(opponentStats.tbc2MatchWins)}.`,
+  );
+  appendExplanationFactor(
+    `${state.format} record`,
+    `${compactStat(favoriteStats.matchWins)}-${compactStat(favoriteStats.matchLosses)} vs ${compactStat(opponentStats.matchWins)}-${compactStat(opponentStats.matchLosses)}`,
+    `Tournament wins ${compactStat(favoriteStats.wins)}-${compactStat(opponentStats.wins)} from ${compactStat(favoriteStats.played)} and ${compactStat(opponentStats.played)} entries.`,
+  );
+  appendExplanationFactor(
+    "Head-to-head",
+    record.matches ? `${record.aWins}-${record.bWins} in ${record.matches} meetings` : "No recorded meetings",
+    `Direct-history adjustment: ${signedRating(direction * breakdown.headToHead)} rating. Title evidence: ${signedRating(direction * breakdown.titleMismatch)}; tier calibration: ${signedRating(direction * breakdown.tierMatchup)}.`,
+  );
+  appendExplanationFactor(
+    "Uncertainty",
+    `${confidence.label} confidence (${confidence.score}/100)`,
+    `${favorite.raw}: ${favoriteUncertainty.known}/${favoriteUncertainty.expected} identities, ${compactStat(favoriteUncertainty.ratedMatches)} rated matches, uncertainty ${favoriteUncertainty.uncertainty.toFixed(2)}. ${opponent.raw}: ${opponentUncertainty.known}/${opponentUncertainty.expected}, ${compactStat(opponentUncertainty.ratedMatches)}, ${opponentUncertainty.uncertainty.toFixed(2)}.`,
+  );
+}
+
+function renderPredictionExplanation(projected, odds) {
+  state.explanationMatches = collectExplanationMatches(projected);
+  if (!state.explanationMatches.length) {
+    const ranked = [...state.entrants].sort((a, b) => (odds.get(b.id) || 0) - (odds.get(a.id) || 0));
+    if (ranked.length >= 2) {
+      state.explanationMatches.push({
+        match: { a: ranked[0], b: ranked[1] },
+        roundIndex: Math.max(0, seriesRoundCount() - 1),
+        matchIndex: 0,
+        label: `Top contenders: ${ranked[0].raw} vs ${ranked[1].raw}`,
+      });
+    }
+  }
+  elements.explanationMatchSelect.replaceChildren();
+  state.explanationMatches.forEach((item, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = item.label;
+    elements.explanationMatchSelect.append(option);
+  });
+  state.selectedExplanationMatch = Math.max(0, state.explanationMatches.length - 1);
+  renderExplanationMatch(state.selectedExplanationMatch);
+}
+
 function activatePredictionView(view) {
   const button = document.querySelector(`.tab-button[data-view="${view}"]`);
   if (!button || button.hidden) return;
@@ -1746,9 +2216,620 @@ function renderBacktest(records) {
   return summary;
 }
 
-function runPrediction({ scrollToResults = true } = {}) {
+function predictionModeLabel(mode = state.forecastMode) {
+  if (mode === "most-likely") return "Most likely";
+  if (mode === "upsets") return "More upsets";
+  return "Balanced";
+}
+
+function shareSourceLabel(value) {
+  if (!value) return "Custom entrant field";
+  try {
+    const source = new URL(value);
+    const path = decodeURIComponent(source.pathname).replace(/^\/+|\/+$/g, "");
+    return path ? `challonge.com/${path}` : source.hostname;
+  } catch {
+    return String(value);
+  }
+}
+
+function sharePageBase() {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+function tournamentShareUrl() {
+  const params = new URLSearchParams();
+  if (state.sourceUrl) params.set("url", state.sourceUrl);
+  else params.set("entrants", elements.entrantsInput.value.trim());
+  params.set("format", state.format);
+  params.set("type", state.competitionType);
+  params.set("mode", state.forecastMode);
+  if (state.seriesLengths.length) {
+    const unique = [...new Set(state.seriesLengths)];
+    params.set("bo", unique.length === 1 ? String(unique[0]) : state.seriesLengths.join(","));
+  }
+  if (state.share.tournament?.seed) params.set("seed", String(state.share.tournament.seed));
+  params.set("run", "1");
+  return `${sharePageBase()}#/predictor?${params.toString()}`;
+}
+
+function setShareActionFeedback(button, message, kind = "success") {
+  if (!button) return;
+  const label = button.querySelector(".share-action-label");
+  if (!label) return;
+  if (!button.dataset.defaultLabel) button.dataset.defaultLabel = label.textContent;
+  window.clearTimeout(Number(button.dataset.feedbackTimer || 0));
+  label.textContent = message;
+  button.classList.toggle("is-success", kind === "success");
+  button.classList.toggle("is-error", kind === "error");
+  const timer = window.setTimeout(() => {
+    label.textContent = button.dataset.defaultLabel;
+    button.classList.remove("is-success", "is-error");
+    delete button.dataset.feedbackTimer;
+  }, 1800);
+  button.dataset.feedbackTimer = String(timer);
+}
+
+async function copyShareText(text, button) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const input = document.createElement("textarea");
+      input.value = text;
+      input.setAttribute("readonly", "");
+      input.style.position = "fixed";
+      input.style.opacity = "0";
+      document.body.append(input);
+      input.select();
+      if (!document.execCommand("copy")) throw new Error("Copy failed");
+      input.remove();
+    }
+    setShareActionFeedback(button, "Copied");
+  } catch {
+    setShareActionFeedback(button, "Copy failed", "error");
+  }
+}
+
+function safeShareFilename(value) {
+  return String(value || "prediction")
+    .replace(/[^a-z0-9_-]+/gi, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72) || "prediction";
+}
+
+function canvasFont(context, size, weight = 600) {
+  context.font = `${weight} ${size}px Arial, sans-serif`;
+}
+
+function canvasPanel(context, x, y, width, height, fill = "#141a18", stroke = "#303a36") {
+  context.fillStyle = fill;
+  context.fillRect(x, y, width, height);
+  context.strokeStyle = stroke;
+  context.lineWidth = 2;
+  context.strokeRect(x, y, width, height);
+}
+
+function canvasEllipsis(context, value, maxWidth) {
+  const text = String(value || "");
+  if (context.measureText(text).width <= maxWidth) return text;
+  let shortened = text;
+  while (shortened.length > 1 && context.measureText(`${shortened}...`).width > maxWidth) shortened = shortened.slice(0, -1);
+  return `${shortened}...`;
+}
+
+function canvasFittedText(context, value, x, y, maxWidth, maxSize, minSize, color = "#eef4f1", weight = 800, align = "left") {
+  let size = maxSize;
+  canvasFont(context, size, weight);
+  while (size > minSize && context.measureText(String(value)).width > maxWidth) {
+    size -= 2;
+    canvasFont(context, size, weight);
+  }
+  context.fillStyle = color;
+  context.textAlign = align;
+  context.fillText(canvasEllipsis(context, value, maxWidth), x, y);
+  context.textAlign = "left";
+}
+
+function canvasLabel(context, value, x, y, color = "#9aa7a2") {
+  canvasFont(context, 18, 800);
+  context.fillStyle = color;
+  context.fillText(String(value).toUpperCase(), x, y);
+}
+
+function drawShareBrand(context, heading, detail, width = 1600) {
+  context.fillStyle = "#090d0c";
+  context.fillRect(0, 0, width, 118);
+  context.fillStyle = "#ee5f38";
+  context.fillRect(62, 30, 58, 58);
+  canvasFont(context, 19, 900);
+  context.fillStyle = "#ffffff";
+  context.textAlign = "center";
+  context.fillText("TBC", 91, 66);
+  context.textAlign = "left";
+  canvasFont(context, 27, 850);
+  context.fillText(heading, 142, 57);
+  canvasFont(context, 16, 600);
+  context.fillStyle = "#9aa7a2";
+  context.fillText(canvasEllipsis(context, detail, Math.max(320, width - 420)), 142, 82);
+}
+
+function exportBracketGeometry(projected) {
+  const cardWidth = 300;
+  const cardHeight = 62;
+  const columnGap = 86;
+  const contentTop = 224;
+  const rawPositions = bracketPositions(projected);
+  const maxMatches = Math.max(1, ...projected.rounds.map((round) => round.length));
+  const targetGap = maxMatches <= 2 ? 150 : maxMatches <= 4 ? 112 : maxMatches <= 8 ? 90 : 76;
+  const gaps = rawPositions.flatMap((round) => {
+    const sorted = [...new Set(round.filter(Number.isFinite))].sort((a, b) => a - b);
+    return sorted.slice(1).map((value, index) => value - sorted[index]).filter((value) => value > 0);
+  });
+  const smallestGap = gaps.length ? Math.min(...gaps) : targetGap;
+  let verticalScale = Math.max(1, targetGap / smallestGap);
+  let positions = rawPositions.map((round) => round.map((value) => Math.max(0, value * verticalScale)));
+  let maxTop = Math.max(0, ...positions.flat());
+  const maximumHeight = 16000;
+  if (contentTop + maxTop + cardHeight + 86 > maximumHeight && maxTop > 0) {
+    verticalScale *= (maximumHeight - contentTop - cardHeight - 86) / maxTop;
+    positions = rawPositions.map((round) => round.map((value) => Math.max(0, value * verticalScale)));
+    maxTop = Math.max(0, ...positions.flat());
+  }
+  const bracketWidth = projected.rounds.length * cardWidth + Math.max(0, projected.rounds.length - 1) * columnGap;
+  const width = Math.max(1200, bracketWidth + 120);
+  const offsetX = Math.max(60, (width - bracketWidth) / 2);
+  const height = Math.max(620, Math.ceil(contentTop + maxTop + cardHeight + 86));
+  return { cardWidth, cardHeight, columnGap, contentTop, positions, width, height, offsetX };
+}
+
+function exportSourceSlot(match, sourceIndex) {
+  const explicit = Number(match.sourceSlots?.[String(sourceIndex)]);
+  if (Number.isInteger(explicit) && explicit >= 0 && explicit <= 1) return explicit;
+  return match.sources?.indexOf(sourceIndex) === 1 ? 1 : 0;
+}
+
+function drawExportBracketConnectors(context, projected, geometry) {
+  const { cardWidth, cardHeight, columnGap, contentTop, positions, offsetX } = geometry;
+  context.strokeStyle = "#52615b";
+  context.lineWidth = 2;
+  for (let roundIndex = 1; roundIndex < projected.rounds.length; roundIndex += 1) {
+    const targetX = offsetX + roundIndex * (cardWidth + columnGap);
+    projected.rounds[roundIndex].forEach((match, matchIndex) => {
+      const targetTop = contentTop + positions[roundIndex][matchIndex];
+      for (const sourceIndex of match.sources || []) {
+        const source = projected.rounds[roundIndex - 1][sourceIndex];
+        if (!source) continue;
+        const sourceTop = contentTop + positions[roundIndex - 1][sourceIndex];
+        const sourceX = targetX - columnGap;
+        const sourceY = sourceTop + (source.b && source.winner?.id === source.b.id ? cardHeight * 0.75 : cardHeight * 0.25);
+        const targetY = targetTop + (exportSourceSlot(match, sourceIndex) ? cardHeight * 0.75 : cardHeight * 0.25);
+        const bendX = sourceX + columnGap / 2;
+        context.beginPath();
+        context.moveTo(sourceX, sourceY);
+        context.lineTo(bendX, sourceY);
+        context.lineTo(bendX, targetY);
+        context.lineTo(targetX, targetY);
+        context.stroke();
+      }
+    });
+  }
+}
+
+function drawExportBracketRow(context, entrant, chance, winner, score, x, y, width, height) {
+  const won = entrant && winner?.id === entrant.id;
+  if (won) {
+    context.fillStyle = "#1d2925";
+    context.fillRect(x + 1, y, width - 2, height);
+    context.fillStyle = "#ee5f38";
+    context.fillRect(x, y, 5, height);
+  }
+  canvasFont(context, 15, won ? 850 : 650);
+  context.fillStyle = entrant ? (won ? "#ffffff" : "#c5ceca") : "#66716d";
+  context.fillText(canvasEllipsis(context, entrant?.raw || "Bye", width - 112), x + 13, y + 20);
+  if (entrant && Number.isInteger(score)) {
+    canvasFont(context, 14, 850);
+    context.fillStyle = won ? "#ff8765" : "#b4beba";
+    context.textAlign = "right";
+    context.fillText(String(score), x + width - 70, y + 20);
+  }
+  if (entrant) {
+    canvasFont(context, 13, 750);
+    context.fillStyle = won ? "#ff8765" : "#8fa09a";
+    context.textAlign = "right";
+    context.fillText(percentage(chance), x + width - 11, y + 20);
+  }
+  context.textAlign = "left";
+}
+
+function drawExportBracketCard(context, match, x, y, width, height) {
+  context.fillStyle = "#171e1b";
+  context.fillRect(x, y, width, height);
+  context.strokeStyle = match.upset ? "#d2553d" : match.actualResult ? "#586760" : "#3b4742";
+  context.lineWidth = match.upset ? 3 : 2;
+  context.strokeRect(x, y, width, height);
+  context.fillStyle = "#303a36";
+  context.fillRect(x, y + height / 2, width, 1);
+  drawExportBracketRow(context, match.a, match.a ? match.aChance : 0, match.winner, match.aScore, x, y, width, height / 2);
+  drawExportBracketRow(context, match.b, match.b ? 1 - match.aChance : 0, match.winner, match.bScore, x, y + height / 2, width, height / 2);
+  if (match.actualResult) {
+    const status = match.upset ? "UPSET" : "PLAYED";
+    canvasFont(context, 10, 900);
+    const labelWidth = context.measureText(status).width + 16;
+    context.fillStyle = match.upset ? "#6b2b20" : "#26332e";
+    context.fillRect(x + width - labelWidth - 5, y - 12, labelWidth, 14);
+    context.fillStyle = match.upset ? "#ff9a80" : "#9db2aa";
+    context.textAlign = "center";
+    context.fillText(status, x + width - labelWidth / 2 - 5, y - 2);
+    context.textAlign = "left";
+  }
+}
+
+function createEliminationShareCanvas(snapshot) {
+  const projected = snapshot.projected;
+  const geometry = exportBracketGeometry(projected);
+  const canvas = document.createElement("canvas");
+  canvas.width = geometry.width;
+  canvas.height = geometry.height;
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#0c100f";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  drawShareBrand(context, "Tournament Predictor", snapshot.sourceLabel, canvas.width);
+
+  canvasFont(context, 15, 800);
+  context.fillStyle = "#ff8765";
+  context.textAlign = "right";
+  context.fillText(snapshot.reviewed ? "BRACKET REVIEW" : "PROJECTED BRACKET", canvas.width - 62, 48);
+  canvasFittedText(context, `${snapshot.winner.name} | ${percentage(snapshot.winner.chance)}`, canvas.width - 62, 82, Math.min(520, canvas.width / 3), 24, 15, "#eef4f1", 850, "right");
+
+  projected.rounds.forEach((matches, roundIndex) => {
+    const x = geometry.offsetX + roundIndex * (geometry.cardWidth + geometry.columnGap);
+    canvasFont(context, 15, 850);
+    context.fillStyle = "#eef4f1";
+    context.fillText(roundName(roundIndex, projected.rounds.length).toUpperCase(), x, 174);
+    canvasFont(context, 12, 700);
+    context.fillStyle = "#8fa09a";
+    context.textAlign = "right";
+    context.fillText(`${matches.length} ${matches.length === 1 ? "MATCH" : "MATCHES"} | BO${seriesLengthForRound(roundIndex)}`, x + geometry.cardWidth, 174);
+    context.textAlign = "left";
+  });
+
+  drawExportBracketConnectors(context, projected, geometry);
+  projected.rounds.forEach((matches, roundIndex) => {
+    const x = geometry.offsetX + roundIndex * (geometry.cardWidth + geometry.columnGap);
+    matches.forEach((match, matchIndex) => {
+      const y = geometry.contentTop + geometry.positions[roundIndex][matchIndex];
+      drawExportBracketCard(context, match, x, y, geometry.cardWidth, geometry.cardHeight);
+    });
+  });
+
+  context.fillStyle = "#111715";
+  context.fillRect(0, canvas.height - 54, canvas.width, 54);
+  canvasFont(context, 15, 700);
+  context.fillStyle = "#9aa7a2";
+  context.fillText(`${snapshot.format} | ${snapshot.competition} | ${snapshot.entrants} entrants | ${snapshot.seriesSummary}`, 62, canvas.height - 21);
+  context.textAlign = "right";
+  context.fillText("Model forecast, not a guaranteed result", canvas.width - 62, canvas.height - 21);
+  context.textAlign = "left";
+  return canvas;
+}
+
+function createStandingsShareCanvas(snapshot) {
+  const rows = snapshot.projected?.standings || [];
+  const visibleRows = rows.slice(0, 300);
+  const rowHeight = 46;
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = Math.max(720, 236 + visibleRows.length * rowHeight + 82);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#0c100f";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  drawShareBrand(context, "Tournament Predictor", snapshot.sourceLabel, canvas.width);
+  canvasLabel(context, "Projected standings", 62, 169, "#ff8765");
+  canvasFont(context, 17, 800);
+  context.fillStyle = "#9aa7a2";
+  const headers = [["PLACE", 72], ["ENTRANT", 160], ["RECORD", 850], ["TIEBREAK", 1080], ["RATING", 1370], ["TITLE", 1528]];
+  headers.forEach(([label, x], index) => {
+    context.textAlign = index >= 4 ? "right" : "left";
+    context.fillText(label, x, 215);
+  });
+  context.textAlign = "left";
+  const chanceByName = new Map(snapshot.field.map((entrant) => [normalizeName(entrant.name), entrant.chance]));
+  visibleRows.forEach((row, index) => {
+    const y = 236 + index * rowHeight;
+    context.fillStyle = index === 0 ? "#1d2925" : index % 2 ? "#111715" : "#141a18";
+    context.fillRect(62, y, 1476, rowHeight - 2);
+    canvasFont(context, 16, index === 0 ? 850 : 650);
+    context.fillStyle = index === 0 ? "#ff8765" : "#c5ceca";
+    context.fillText(String(index + 1), 72, y + 29);
+    context.fillStyle = "#eef4f1";
+    context.fillText(canvasEllipsis(context, row.entrant.raw, 620), 160, y + 29);
+    context.fillStyle = "#aab5b1";
+    context.fillText(standingsRecord(row, snapshot.projected.structure), 850, y + 29);
+    context.fillText(standingsTiebreak(row, snapshot.projected.structure), 1080, y + 29);
+    context.textAlign = "right";
+    context.fillText(String(row.entrant.rating), 1370, y + 29);
+    context.fillStyle = index === 0 ? "#ff8765" : "#68c3b9";
+    context.fillText(percentage(chanceByName.get(normalizeName(row.entrant.raw)) || 0), 1528, y + 29);
+    context.textAlign = "left";
+  });
+  context.fillStyle = "#111715";
+  context.fillRect(0, canvas.height - 54, canvas.width, 54);
+  canvasFont(context, 15, 700);
+  context.fillStyle = "#9aa7a2";
+  const omitted = rows.length - visibleRows.length;
+  context.fillText(omitted ? `${omitted} additional entrants omitted from the image` : `${snapshot.format} | ${snapshot.competition} | ${snapshot.entrants} entrants`, 62, canvas.height - 21);
+  context.textAlign = "right";
+  context.fillText("Model forecast, not a guaranteed result", canvas.width - 62, canvas.height - 21);
+  context.textAlign = "left";
+  return canvas;
+}
+
+function createTournamentShareCanvas(snapshot) {
+  if (snapshot.projected?.kind === "elimination" && snapshot.projected.rounds?.length) {
+    return createEliminationShareCanvas(snapshot);
+  }
+  return createStandingsShareCanvas(snapshot);
+}
+
+function createDuelShareCanvas(snapshot) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = 900;
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#0c100f";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  drawShareBrand(context, "Tournament Predictor", `${snapshot.format} custom matchup | BO${snapshot.bestOf}`);
+
+  canvasLabel(context, "Custom matchup", 62, 172, "#ff8765");
+  canvasPanel(context, 62, 202, 1476, 478, "#111715", "#303a36");
+  canvasLabel(context, snapshot.aLabel, 106, 257);
+  canvasLabel(context, snapshot.bLabel, 1494, 257);
+  canvasFittedText(context, snapshot.aName, 106, 344, 520, 54, 28, "#eef4f1", 850);
+  canvasFittedText(context, snapshot.bName, 1494, 344, 520, 54, 28, "#eef4f1", 850, "right");
+  canvasFont(context, 82, 900);
+  context.fillStyle = "#ff8765";
+  context.fillText(percentage(snapshot.aChance), 106, 464);
+  context.fillStyle = "#68c3b9";
+  context.textAlign = "right";
+  context.fillText(percentage(snapshot.bChance), 1494, 464);
+  context.textAlign = "left";
+  canvasFont(context, 18, 650);
+  context.fillStyle = "#9aa7a2";
+  context.fillText(`Rating ${snapshot.aRating}`, 110, 505);
+  context.textAlign = "right";
+  context.fillText(`Rating ${snapshot.bRating}`, 1490, 505);
+  context.textAlign = "left";
+
+  canvasFont(context, 20, 800);
+  context.fillStyle = "#9aa7a2";
+  context.textAlign = "center";
+  context.fillText(snapshot.sampled ? `SAMPLED BO${snapshot.bestOf}` : `BO${snapshot.bestOf} FORECAST`, 800, 286);
+  canvasFont(context, 92, 900);
+  context.fillStyle = "#ffffff";
+  context.fillText(`${snapshot.score.aScore} - ${snapshot.score.bScore}`, 800, 400);
+  canvasFont(context, 22, 750);
+  context.fillStyle = "#c8d0cd";
+  context.fillText(canvasEllipsis(context, snapshot.winner, 520), 800, 449);
+  canvasFont(context, 17, 750);
+  context.fillStyle = snapshot.confidence.label === "High" ? "#75d79f" : snapshot.confidence.label === "Medium" ? "#efc260" : "#ff9276";
+  context.fillText(`${snapshot.confidence.label} confidence | ${snapshot.confidence.score}/100`, 800, 490);
+  context.textAlign = "left";
+
+  context.fillStyle = "#27302d";
+  context.fillRect(106, 566, 1388, 14);
+  context.fillStyle = "#ee5f38";
+  context.fillRect(106, 566, 1388 * snapshot.aChance, 14);
+  context.fillStyle = "#3c9b91";
+  context.fillRect(106 + 1388 * snapshot.aChance, 566, 1388 * snapshot.bChance, 14);
+  canvasFont(context, 17, 650);
+  context.fillStyle = "#9aa7a2";
+  context.textAlign = "center";
+  context.fillText(`Single-game probability ${percentage(snapshot.gameChance)} - ${percentage(1 - snapshot.gameChance)}`, 800, 625);
+  context.textAlign = "left";
+
+  canvasPanel(context, 62, 710, 1476, 92, "#141a18", "#303a36");
+  canvasLabel(context, "Recorded head-to-head", 94, 749);
+  canvasFont(context, 21, 750);
+  context.fillStyle = "#eef4f1";
+  context.fillText(canvasEllipsis(context, snapshot.history, 970), 94, 780);
+  context.textAlign = "right";
+  context.fillStyle = "#9aa7a2";
+  context.fillText("Model forecast, not a guaranteed result", 1506, 772);
+  context.textAlign = "left";
+  return canvas;
+}
+
+function downloadShareCanvas(canvas, filename) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error("Image export failed"));
+        return;
+      }
+      const link = document.createElement("a");
+      const objectUrl = URL.createObjectURL(blob);
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      resolve();
+    }, "image/png");
+  });
+}
+
+async function exportShareImage(kind, button) {
+  const snapshot = state.share[kind];
+  if (!snapshot) return;
+  try {
+    button.disabled = true;
+    const canvas = kind === "tournament" ? createTournamentShareCanvas(snapshot) : createDuelShareCanvas(snapshot);
+    const filename = kind === "tournament"
+      ? `tbc-${safeShareFilename(snapshot.winner.name)}-bracket.png`
+      : `tbc-${safeShareFilename(snapshot.aName)}-vs-${safeShareFilename(snapshot.bName)}.png`;
+    await downloadShareCanvas(canvas, filename);
+    setShareActionFeedback(button, "Downloaded");
+  } catch {
+    setShareActionFeedback(button, "Export failed", "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function cloneSerializable(value) {
+  if (value === undefined) return null;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return null;
+  }
+}
+
+function persistSavedScenarios() {
+  try {
+    localStorage.setItem(SCENARIO_STORAGE_KEY, JSON.stringify(state.savedScenarios));
+  } catch {
+    // Saved scenarios remain available for this tab when storage is unavailable.
+  }
+}
+
+function loadSavedScenarios() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SCENARIO_STORAGE_KEY) || "[]");
+    state.savedScenarios = Array.isArray(parsed)
+      ? parsed.filter((item) => item?.id && item?.setup?.entrants).slice(0, MAX_SAVED_SCENARIOS)
+      : [];
+  } catch {
+    state.savedScenarios = [];
+  }
+}
+
+function scenarioDefaultName() {
+  const source = shareSourceLabel(state.sourceUrl);
+  if (source && source !== "Custom entrant field") return source;
+  return `${state.format} ${competitionLabel()}`;
+}
+
+function currentScenario() {
+  const snapshot = state.share.tournament;
+  if (!snapshot) return null;
+  const requestedName = elements.scenarioName.value.trim();
+  return {
+    id: globalThis.crypto?.randomUUID?.() || `scenario-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: requestedName || scenarioDefaultName(),
+    savedAt: new Date().toISOString(),
+    setup: {
+      sourceUrl: state.sourceUrl,
+      bracketUrl: elements.bracketUrl.value.trim(),
+      entrants: elements.entrantsInput.value,
+      format: state.format,
+      competitionType: state.competitionType,
+      forecastMode: state.forecastMode,
+      seriesLengths: [...state.seriesLengths],
+      exactRounds: cloneSerializable(state.exactRounds),
+      competitionData: cloneSerializable(state.competitionData),
+      overrides: [...state.overrides.entries()],
+    },
+    prediction: {
+      seed: snapshot.seed,
+      winner: cloneSerializable(snapshot.winner),
+      confidence: cloneSerializable(snapshot.confidence),
+      field: cloneSerializable(snapshot.field),
+      mode: snapshot.mode,
+      seriesSummary: snapshot.seriesSummary,
+    },
+  };
+}
+
+function saveCurrentScenario() {
+  const scenario = currentScenario();
+  if (!scenario) return;
+  state.savedScenarios = [
+    scenario,
+    ...state.savedScenarios.filter((item) => item.name !== scenario.name),
+  ].slice(0, MAX_SAVED_SCENARIOS);
+  persistSavedScenarios();
+  elements.scenarioName.value = "";
+  renderSavedScenarios();
+}
+
+function restoreSavedScenario(scenario) {
+  if (!scenario?.setup) return;
+  const setup = scenario.setup;
+  state.sourceUrl = String(setup.sourceUrl || "");
+  elements.bracketUrl.value = String(setup.bracketUrl || setup.sourceUrl || "");
+  setFormat(setup.format || "1v1");
+  setCompetitionType(setup.competitionType || "single-elimination");
+  state.exactRounds = cloneSerializable(setup.exactRounds);
+  state.competitionData = cloneSerializable(setup.competitionData);
+  state.seriesLengths = Array.isArray(setup.seriesLengths) ? setup.seriesLengths.map(Number) : [];
+  state.forecastMode = ["upsets", "balanced", "most-likely"].includes(setup.forecastMode)
+    ? setup.forecastMode
+    : "balanced";
+  elements.forecastModeInputs.forEach((input) => { input.checked = input.value === state.forecastMode; });
+  loadOverrides(setup.overrides || []);
+  persistOverrides();
+  elements.entrantsInput.value = String(setup.entrants || "");
+  elements.scenarioName.value = scenario.name || "";
+  parseEntrants({ preserveExact: true });
+  runPrediction({ seed: scenario.prediction?.seed, scrollToResults: false });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderSavedScenarios() {
+  elements.savedScenarioList.replaceChildren();
+  if (!state.savedScenarios.length) {
+    const empty = document.createElement("p");
+    empty.className = "saved-scenario-empty";
+    empty.textContent = "No saved scenarios";
+    elements.savedScenarioList.append(empty);
+    return;
+  }
+  state.savedScenarios.forEach((scenario) => {
+    const item = document.createElement("article");
+    item.className = "saved-scenario-item";
+    const copy = document.createElement("div");
+    copy.className = "saved-scenario-copy";
+    const title = document.createElement("strong");
+    title.textContent = scenario.name;
+    const details = document.createElement("span");
+    const winner = scenario.prediction?.winner;
+    details.textContent = winner
+      ? `${scenario.setup.format} | ${winner.name} ${percentage(winner.chance || 0)} | ${displayDate(String(scenario.savedAt || "").slice(0, 10))}`
+      : `${scenario.setup.format} | ${displayDate(String(scenario.savedAt || "").slice(0, 10))}`;
+    copy.append(title, details);
+    const actions = document.createElement("div");
+    actions.className = "saved-scenario-actions";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.title = `Open ${scenario.name}`;
+    open.setAttribute("aria-label", `Open ${scenario.name}`);
+    open.textContent = "\u21A9";
+    open.addEventListener("click", () => restoreSavedScenario(scenario));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.title = `Delete ${scenario.name}`;
+    remove.setAttribute("aria-label", `Delete ${scenario.name}`);
+    remove.textContent = "\u00D7";
+    remove.addEventListener("click", () => {
+      state.savedScenarios = state.savedScenarios.filter((item) => item.id !== scenario.id);
+      persistSavedScenarios();
+      renderSavedScenarios();
+    });
+    actions.append(open, remove);
+    item.append(copy, actions);
+    elements.savedScenarioList.append(item);
+  });
+}
+
+function runPrediction({ scrollToResults = true, seed = null } = {}) {
   parseEntrants({ preserveExact: true });
   if (state.entrants.length < 2) return;
+  const requestedSeed = Number(seed);
+  const predictionSeed = Number.isFinite(requestedSeed) && requestedSeed > 0 ? requestedSeed >>> 0 : createPredictionSeed();
+  state.predictionRandom = seededPredictionRandom(predictionSeed);
   const simulation = simulate(state.entrants);
   const odds = simulation.odds;
   const mostLikelyPath = state.forecastMode === "most-likely";
@@ -1775,6 +2856,29 @@ function runPrediction({ scrollToResults = true } = {}) {
   const seriesSummary = uniqueSeries.length === 1
     ? `BO${uniqueSeries[0]} throughout`
     : uniqueSeries.length > 1 ? "mixed series lengths" : "placement model";
+  state.share.tournament = {
+    seed: predictionSeed,
+    sourceLabel: shareSourceLabel(state.sourceUrl),
+    format: state.format,
+    competition: competitionLabel(),
+    entrants: state.entrants.length,
+    mode: predictionModeLabel(),
+    seriesSummary,
+    reviewed: backtest.total > 0,
+    winner: {
+      name: sampledWinner.raw,
+      rating: sampledWinner.rating,
+      chance: odds.get(sampledWinner.id) || 0,
+    },
+    confidence: {
+      label: confidence.label || "Low",
+      score: confidence.score || 0,
+    },
+    projected,
+    field: [...state.entrants]
+      .sort((a, b) => (odds.get(b.id) || 0) - (odds.get(a.id) || 0))
+      .map((entrant) => ({ name: entrant.raw, rating: entrant.rating, chance: odds.get(entrant.id) || 0 })),
+  };
   const forecastSummary = mostLikelyPath
     ? `favorite selected in the displayed forecast · ${simulation.iterations.toLocaleString()} title simulations`
     : `${simulation.iterations.toLocaleString()} simulations`;
@@ -1785,7 +2889,10 @@ function runPrediction({ scrollToResults = true } = {}) {
   elements.predictionView.hidden = false;
   renderBracket(projected);
   renderField(odds);
+  renderPredictionExplanation(projected, odds);
   elements.predictButton.textContent = "Run another prediction";
+  elements.saveScenarioButton.disabled = false;
+  state.predictionRandom = null;
   if (scrollToResults) {
     document.querySelector("#resultsPanel").scrollIntoView({ behavior: "smooth", block: "start" });
     window.requestAnimationFrame(applyBracketScale);
@@ -1821,41 +2928,23 @@ async function loadBracket(url) {
     elements.entrantsInput.value = result.entrants.join("\n");
     parseEntrants({ preserveExact: true });
     setLoadStatus(`Loaded ${result.entrants.length} entrants and detected ${competitionLabel().toLowerCase()} from ${result.slug} as ${state.format}.`, "success");
-    saveRecent(result.base);
+    return true;
   } catch (error) {
     setLoadStatus(`${error.message} You can still paste the entrants below.`, "error");
+    return false;
   } finally {
     elements.loadButton.disabled = false;
     elements.loadButton.textContent = "Load";
   }
 }
 
-function saveRecent(url) {
-  if (!url) return;
-  const old = JSON.parse(localStorage.getItem("tbc-predictor-recents") || "[]");
-  const recent = [url, ...old.filter((item) => item !== url)].slice(0, 5);
-  localStorage.setItem("tbc-predictor-recents", JSON.stringify(recent));
-  renderRecent();
-}
-
-function renderRecent() {
-  const recent = JSON.parse(localStorage.getItem("tbc-predictor-recents") || "[]");
-  elements.recentLinks.replaceChildren();
-  elements.recentSection.hidden = recent.length === 0;
-  for (const url of recent) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "recent-link";
-    button.textContent = url.replace(/^https?:\/\/(www\.)?challonge\.com\//, "");
-    button.title = url;
-    button.addEventListener("click", () => loadBracket(url));
-    elements.recentLinks.append(button);
-  }
-}
-
 function clearForecast() {
+  if (state.spectatorMode) void exitSpectatorMode();
   state.sourceUrl = "";
   state.backtest = null;
+  state.share.tournament = null;
+  state.explanationMatches = [];
+  state.selectedExplanationMatch = 0;
   elements.backtestTab.hidden = true;
   activatePredictionView("bracket");
   setCompetitionType("single-elimination");
@@ -1866,22 +2955,34 @@ function clearForecast() {
   elements.predictionView.hidden = true;
   elements.emptyState.hidden = false;
   elements.predictButton.textContent = "Run prediction";
+  elements.saveScenarioButton.disabled = true;
   setLoadStatus("The bracket can be unstarted, but its entrants must be visible.");
   parseEntrants();
 }
 
 function setAppView(view) {
-  const nextView = view === "duel" ? "duel" : "tournament";
+  const nextView = ["archive", "duel", "tournament"].includes(view) ? view : "archive";
+  if (nextView === "duel" && state.spectatorMode) void exitSpectatorMode();
   state.activeView = nextView;
+  elements.archiveWorkspace.hidden = nextView !== "archive";
   elements.tournamentWorkspace.hidden = nextView !== "tournament";
   elements.duelWorkspace.hidden = nextView !== "duel";
+}
+
+function updateNavigation(route) {
   elements.appNavigationButtons.forEach((button) => {
-    const active = button.dataset.appView === nextView;
+    const target = button.dataset.route || "/home";
+    const active = target === "/home"
+      ? route === "/home" || route === "/"
+      : target === "/events"
+        ? route.startsWith("/events") || route.startsWith("/event/")
+        : target === "/players"
+          ? route.startsWith("/players") || route.startsWith("/player/")
+          : route.startsWith(target);
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
-  document.title = nextView === "duel" ? "Custom " + state.duel.format + " | TBC Predictor" : "TBC Tournament Predictor";
 }
 
 function duelRosterSize(format = state.duel.format) {
@@ -2360,7 +3461,8 @@ function duelStats(roster, format = state.duel.format) {
 
 function duelTeamRating(roster, format = state.duel.format) {
   const memberRatings = roster.map((player) => duelMemberRating(player, format));
-  return globalThis.TbcDuelCore.teamRating(memberRatings, format, UNMATCHED_PLAYER_RATING);
+  const baseRating = globalThis.TbcDuelCore.teamRating(memberRatings, format, UNMATCHED_PLAYER_RATING);
+  return baseRating + teammateSynergyForPlayers(roster, format).adjustment;
 }
 
 function displayRate(value) {
@@ -2404,11 +3506,13 @@ function setDuelProfile(side, roster, rating) {
   const suffix = side === "a" ? "A" : "B";
   const name = duelRosterName(roster);
   const solo = state.duel.format === "1v1";
+  const synergy = teammateSynergyForPlayers(roster, state.duel.format);
   elements["duelProfileName" + suffix].textContent = name;
   elements["duelName" + suffix].textContent = name;
   elements["duelMeta" + suffix].textContent = solo
     ? "Rank " + (roster[0].rank || "-") + " | rating " + Math.round(rating)
-    : roster.length + " players | team rating " + Math.round(rating);
+    : roster.length + " players | team rating " + Math.round(rating) + " | synergy "
+      + (synergy.adjustment >= 0 ? "+" : "") + synergy.adjustment.toFixed(1);
   renderAvatarStack(elements["duelAvatars" + suffix], roster);
 
   const profile = elements["duelRosterProfile" + suffix];
@@ -2478,6 +3582,8 @@ function renderDuelComparison(aRoster, bRoster, aRating, bRating) {
   const solo = format === "1v1";
   const aStats = duelStats(aRoster, format);
   const bStats = duelStats(bRoster, format);
+  const aSynergy = teammateSynergyForPlayers(aRoster, format);
+  const bSynergy = teammateSynergyForPlayers(bRoster, format);
   elements.duelTablePlayerA.textContent = duelRosterName(aRoster);
   elements.duelTablePlayerB.textContent = duelRosterName(bRoster);
   elements.duelComparisonBody.replaceChildren();
@@ -2487,6 +3593,7 @@ function renderDuelComparison(aRoster, bRoster, aRating, bRating) {
   ];
   if (!solo) {
     rows.push(
+      { label: "Teammate synergy", aText: displaySynergy(aSynergy), bText: displaySynergy(bSynergy), aValue: aSynergy.adjustment, bValue: bSynergy.adjustment },
       { label: "Average member 1v1 rating", aText: String(Math.round(aStats.soloAverage)), bText: String(Math.round(bStats.soloAverage)), aValue: aStats.soloAverage, bValue: bStats.soloAverage },
       { label: "Strongest member 1v1 rating", aText: String(Math.round(aStats.strongestSolo)), bText: String(Math.round(bStats.strongestSolo)), aValue: aStats.strongestSolo, bValue: bStats.strongestSolo },
     );
@@ -2512,6 +3619,11 @@ function renderDuelScore(score, sampled = false) {
   elements.duelScore.textContent = score.aScore + " - " + score.bScore;
   elements.duelWinner.textContent = (sampled ? "Sampled winner: " : "Most likely winner: ") + duelRosterName(winner);
   elements.duelWinner.classList.toggle("sampled", sampled);
+  if (state.share.duel) {
+    state.share.duel.score = { aScore: score.aScore, bScore: score.bScore };
+    state.share.duel.winner = duelRosterName(winner);
+    state.share.duel.sampled = sampled;
+  }
 }
 
 function updateDuelMatchup() {
@@ -2524,6 +3636,8 @@ function updateDuelMatchup() {
   syncDuelBuilderCopy();
 
   if (!hasBoth) {
+    state.share.duel = null;
+    elements.duelShareActions.hidden = true;
     const selected = aRoster.length + bRoster.length;
     const required = size * 2;
     setDuelBuilderStatus(
@@ -2536,6 +3650,8 @@ function updateDuelMatchup() {
   const bestOf = state.duel.bestOf;
   const aRating = duelTeamRating(aRoster, format);
   const bRating = duelTeamRating(bRoster, format);
+  const aSynergy = teammateSynergyForPlayers(aRoster, format);
+  const bSynergy = teammateSynergyForPlayers(bRoster, format);
   const record = headToHeadRecord({ players: aRoster }, { players: bRoster });
   const gameChance = globalThis.TbcRatingCore.gameProbability({
     aRating,
@@ -2554,6 +3670,7 @@ function updateDuelMatchup() {
     format,
   );
   state.duel.gameChance = gameChance;
+  elements.duelShareActions.hidden = false;
 
   setDuelProfile("a", aRoster, aRating);
   setDuelProfile("b", bRoster, bRating);
@@ -2566,6 +3683,27 @@ function updateDuelMatchup() {
   elements.duelGameChance.textContent = "Single-game chance: " + duelRosterName(aRoster) + " " + percentage(gameChance)
     + " | " + duelRosterName(bRoster) + " " + percentage(1 - gameChance);
   elements.duelSimulateButton.textContent = "Simulate BO" + bestOf;
+  const history = record.matches
+    ? `${duelRosterName(aRoster)} ${record.aWins} - ${record.bWins} ${duelRosterName(bRoster)}`
+    : "No recorded meetings";
+  state.share.duel = {
+    format,
+    bestOf,
+    aLabel: size === 1 ? "Player one" : "Team one",
+    bLabel: size === 1 ? "Player two" : "Team two",
+    aName: duelRosterName(aRoster),
+    bName: duelRosterName(bRoster),
+    aRating: Math.round(aRating),
+    bRating: Math.round(bRating),
+    aChance: seriesChance,
+    bChance: 1 - seriesChance,
+    gameChance,
+    confidence: { label: duelConfidence.label || "Low", score: duelConfidence.score || 0 },
+    history,
+    score: { aScore: 0, bScore: 0 },
+    winner: "",
+    sampled: false,
+  };
   renderDuelScore(globalThis.TbcDuelCore.projectedSeries(gameChance, bestOf));
 
   if (record.matches) {
@@ -2586,7 +3724,10 @@ function updateDuelMatchup() {
     ? "The model combines current form, career tournament results, match record, limited performance calibration, and capped head-to-head history."
     : "Each member rating blends 60% " + format + " evidence with 40% 1v1 strength. "
       + (format === "2v2" ? "The strongest member carries 65% of the team rating." : "The strongest member carries 50% of the team rating.")
-      + " Head-to-head evidence is combined across every opposing player pair.";
+      + " Historical teammate performance adds a capped synergy adjustment ("
+      + (aSynergy.adjustment >= 0 ? "+" : "") + aSynergy.adjustment.toFixed(1) + " / "
+      + (bSynergy.adjustment >= 0 ? "+" : "") + bSynergy.adjustment.toFixed(1)
+      + " here). Head-to-head evidence is combined across every opposing player pair.";
   setDuelBuilderStatus("Resolved all " + (size * 2) + " players by Roblox identity | " + format + " BO" + bestOf + " ready", "success");
 }
 
@@ -2600,8 +3741,61 @@ function updateDuelHash() {
     });
   }
   params.set("bo", String(state.duel.bestOf));
+  if (state.share.duel?.sampled) {
+    params.set("score", `${state.share.duel.score.aScore}-${state.share.duel.score.bScore}`);
+  }
   const query = params.toString();
   window.history.replaceState(null, "", "#/duel" + (query ? "?" + query : ""));
+}
+
+function applySharedSeriesLengths(value) {
+  if (!value) return;
+  const requested = value.split(",").map(Number).filter((length) => [1, 3, 5, 7].includes(length));
+  if (!requested.length) return;
+  const rounds = seriesRoundCount();
+  if (!rounds) return;
+  state.seriesLengths = requested.length === 1
+    ? Array(rounds).fill(requested[0])
+    : Array.from({ length: rounds }, (_, index) => requested[index] || requested.at(-1) || 1);
+  renderSeriesControls();
+}
+
+async function applyTournamentShareRoute(route) {
+  const query = route.includes("?") ? route.slice(route.indexOf("?") + 1) : "";
+  if (!query) {
+    state.share.appliedTournamentRoute = "";
+    return;
+  }
+  const params = new URLSearchParams(query);
+  if (params.get("run") !== "1" || !state.players.length || state.share.appliedTournamentRoute === route) return;
+  state.share.appliedTournamentRoute = route;
+
+  const sourceUrl = params.get("url");
+  const sharedEntrants = params.get("entrants");
+  if (sourceUrl) {
+    const loaded = await loadBracket(sourceUrl);
+    if (!loaded) return;
+  } else if (sharedEntrants) {
+    state.sourceUrl = "";
+    elements.bracketUrl.value = "";
+    elements.entrantsInput.value = sharedEntrants;
+    setCompetitionType(params.get("type") || "single-elimination");
+  } else {
+    return;
+  }
+
+  const requestedType = params.get("type");
+  if (requestedType && requestedType !== state.competitionType) setCompetitionType(requestedType);
+  else if (requestedType) setCompetitionType(requestedType, { preserveData: true });
+  setFormat(params.get("format") || state.format);
+  parseEntrants({ preserveExact: true });
+
+  const mode = params.get("mode");
+  state.forecastMode = ["upsets", "balanced", "most-likely"].includes(mode) ? mode : "balanced";
+  elements.forecastModeInputs.forEach((input) => { input.checked = input.value === state.forecastMode; });
+  applySharedSeriesLengths(params.get("bo"));
+  runPrediction({ scrollToResults: false, seed: params.get("seed") });
+  activatePredictionView("bracket");
 }
 
 function resetDuelPlayers() {
@@ -2621,12 +3815,26 @@ function resetDuelPlayers() {
 }
 
 function applyAppRoute() {
-  const route = window.location.hash.replace(/^#/, "") || "/predictor";
-  if (!route.startsWith("/duel")) {
-    setAppView("tournament");
+  const route = window.location.hash.replace(/^#/, "") || "/home";
+  window.scrollTo({ top: 0, behavior: "instant" });
+  updateNavigation(route);
+
+  if (globalThis.TbcArchiveApp?.isArchiveRoute(route) || route === "/") {
+    state.share.appliedTournamentRoute = "";
+    setAppView("archive");
+    globalThis.TbcArchiveApp?.applyRoute(route === "/" ? "/home" : route);
+    document.title = "TBC Stats";
     return;
   }
 
+  if (!route.startsWith("/duel")) {
+    setAppView("tournament");
+    document.title = "Tournament Predictor | TBC Stats";
+    void applyTournamentShareRoute(route);
+    return;
+  }
+
+  state.share.appliedTournamentRoute = "";
   setAppView("duel");
   const query = route.includes("?") ? route.slice(route.indexOf("?") + 1) : "";
   const params = new URLSearchParams(query);
@@ -2652,10 +3860,23 @@ function applyAppRoute() {
   }
   renderDuelRosterInputs();
   updateDuelMatchup();
+  document.title = `Custom ${state.duel.format} | TBC Stats`;
+  const sharedScore = String(params.get("score") || "").match(/^(\d+)-(\d+)$/);
+  if (sharedScore && state.share.duel) {
+    const aScore = Number(sharedScore[1]);
+    const bScore = Number(sharedScore[2]);
+    const winsNeeded = Math.ceil(state.duel.bestOf / 2);
+    const validScore = (aScore === winsNeeded && bScore < winsNeeded) || (bScore === winsNeeded && aScore < winsNeeded);
+    if (validScore) renderDuelScore({ aScore, bScore, winner: aScore > bScore ? "a" : "b" }, true);
+  }
 }
 
 async function initialize() {
-  renderRecent();
+  try {
+    localStorage.removeItem("tbc-predictor-recents");
+  } catch {
+    // The predictor works without browser storage.
+  }
   try {
     let result = null;
     const localServer = ["127.0.0.1", "localhost"].includes(window.location.hostname);
@@ -2668,28 +3889,43 @@ async function initialize() {
       }
     }
     if (!result?.players?.some((player) => player.tbc2 && player.last365 && Number.isFinite(player.hybridRating))) {
-      const dataResponse = await fetch("./player-data.json?v=hybrid-rating-classes-1");
+      const dataResponse = await fetch("./player-data.json?v=new-database-2");
       result = await dataResponse.json();
       if (!dataResponse.ok) throw new Error(result.error || "Could not load current-form player records");
     }
     state.players = result.players;
     buildAliasIndex(state.players);
-    applyCommunityTiers();
+    loadOverrides();
+    loadSavedScenarios();
+    renderSavedScenarios();
     const rankingClasses = applyRankingClasses();
     try {
-      const historyResponse = await fetch("./head-to-head.json?v=all-pairs-1");
+      const historyResponse = await fetch("./head-to-head.json?v=new-database-2");
       const history = await historyResponse.json();
       if (historyResponse.ok) state.headToHead = new Map(Object.entries(history.records || {}));
     } catch {
       state.headToHead = new Map();
     }
+    try {
+      const synergyResponse = await fetch("./team-synergy.json?v=new-database-2");
+      const synergy = await synergyResponse.json();
+      if (synergyResponse.ok) {
+        state.teamSynergy = {
+          pairs: new Map(Object.entries(synergy.pairs || {})),
+          rosters: new Map(Object.entries(synergy.rosters || {})),
+          pairCount: Number(synergy.pairCount) || 0,
+        };
+      }
+    } catch {
+      state.teamSynergy = { pairs: new Map(), rosters: new Map(), pairCount: 0 };
+    }
     elements.databaseStatus.classList.add("ready");
     const recordCount = Number(result.count || state.players.length);
-    elements.databaseStatus.lastChild.textContent = ` ${recordCount.toLocaleString()} player records ready, ${rankingClasses.rated.toLocaleString()} Hybrid Elo ratings classified`;
+    elements.databaseStatusText.textContent = `${recordCount.toLocaleString()} player records ready, ${rankingClasses.rated.toLocaleString()} Hybrid Elo ratings classified`;
     parseEntrants();
     applyAppRoute();
   } catch (error) {
-    elements.databaseStatus.textContent = "Player records unavailable";
+    elements.databaseStatusText.textContent = "Player records unavailable";
     setLoadStatus(error.message, "error");
   }
 }
@@ -2705,7 +3941,36 @@ elements.competitionType.addEventListener("change", () => {
   if (!elements.predictionView.hidden) runPrediction({ scrollToResults: false });
 });
 elements.predictButton.addEventListener("click", () => runPrediction());
+elements.saveScenarioButton.addEventListener("click", saveCurrentScenario);
+elements.scenarioName.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || elements.saveScenarioButton.disabled) return;
+  event.preventDefault();
+  saveCurrentScenario();
+});
+elements.resetOverridesButton.addEventListener("click", () => {
+  state.overrides.clear();
+  persistOverrides();
+  state.chanceCache.clear();
+  parseEntrants({ preserveExact: true });
+  if (!elements.predictionView.hidden) runPrediction({ scrollToResults: false });
+  if (state.activeView === "duel") updateDuelMatchup();
+});
+elements.explanationMatchSelect.addEventListener("change", () => {
+  renderExplanationMatch(Number(elements.explanationMatchSelect.value));
+});
 elements.clearButton.addEventListener("click", clearForecast);
+elements.predictionCopyLinkButton.addEventListener("click", () => {
+  if (state.share.tournament) void copyShareText(tournamentShareUrl(), elements.predictionCopyLinkButton);
+});
+elements.predictionExportButton.addEventListener("click", () => {
+  void exportShareImage("tournament", elements.predictionExportButton);
+});
+elements.spectatorButton.addEventListener("click", () => {
+  void enterSpectatorMode();
+});
+elements.spectatorExitButton.addEventListener("click", () => {
+  void exitSpectatorMode();
+});
 elements.forecastModeInputs.forEach((input) => {
   input.addEventListener("change", () => {
     state.forecastMode = input.value;
@@ -2728,13 +3993,16 @@ document.querySelectorAll('input[name="format"]').forEach((input) => {
 window.addEventListener("resize", () => {
   if (!elements.predictionView.hidden) window.requestAnimationFrame(applyBracketScale);
 });
+document.addEventListener("fullscreenchange", () => {
+  if (state.spectatorMode && !document.fullscreenElement) void exitSpectatorMode({ leaveFullscreen: false });
+});
 document.querySelectorAll(".tab-button").forEach((button) => {
   button.addEventListener("click", () => activatePredictionView(button.dataset.view));
 });
 
 elements.appNavigationButtons.forEach((button) => {
   button.addEventListener("click", () => {
-    const route = button.dataset.appView === "duel" ? "/duel" : "/predictor";
+    const route = button.dataset.route || "/home";
     if (window.location.hash === `#${route}`) applyAppRoute();
     else window.location.hash = route;
   });
@@ -2745,6 +4013,13 @@ elements.duelFormatInputs.forEach((input) => {
 });
 
 elements.duelResetButton.addEventListener("click", resetDuelPlayers);
+elements.duelCopyLinkButton.addEventListener("click", () => {
+  updateDuelHash();
+  if (state.share.duel) void copyShareText(`${sharePageBase()}${window.location.hash}`, elements.duelCopyLinkButton);
+});
+elements.duelExportButton.addEventListener("click", () => {
+  void exportShareImage("duel", elements.duelExportButton);
+});
 
 elements.duelSwapButton.addEventListener("click", () => {
   [state.duel.rosters.a, state.duel.rosters.b] = [state.duel.rosters.b, state.duel.rosters.a];
@@ -2766,6 +4041,7 @@ elements.duelSimulateButton.addEventListener("click", () => {
   if (duelRoster("a").filter(Boolean).length !== size || duelRoster("b").filter(Boolean).length !== size) return;
   const score = globalThis.TbcDuelCore.simulateSeries(state.duel.gameChance, state.duel.bestOf);
   renderDuelScore(score, true);
+  updateDuelHash();
 });
 
 window.addEventListener("hashchange", applyAppRoute);

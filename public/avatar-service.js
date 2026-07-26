@@ -3,7 +3,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.TbcAvatarService = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function createAvatarService(root) {
-  const STORAGE_KEY = "tbc-roblox-avatar-cache-v1";
+  const STORAGE_KEY = "tbc-roblox-avatar-cache-v3";
   const POSITIVE_TTL = 24 * 60 * 60 * 1000;
   const NEGATIVE_TTL = 5 * 60 * 1000;
   const memory = new Map();
@@ -108,8 +108,10 @@
   }
 
   async function fetchBatch(ids) {
-    const localHost = ["127.0.0.1", "localhost"].includes(root.location?.hostname);
-    const sources = localHost ? [endpoint(ids, true)] : [endpoint(ids, false)];
+    const hostedPage = ["http:", "https:"].includes(root.location?.protocol);
+    const sources = hostedPage
+      ? [endpoint(ids, true), endpoint(ids, false)]
+      : [endpoint(ids, false)];
     let lastError = null;
     for (const source of sources) {
       try {
@@ -125,12 +127,12 @@
           records = records.map((record) => refreshedById.get(String(record.targetId)) || record);
         }
         if (source.startsWith("/api/avatars")) {
-          records = records.map((record) => ({
-            ...record,
-            imageUrl: String(record.state).toLowerCase() === "completed"
-              ? `/api/avatar-image?id=${normalizeUserId(record.targetId)}`
-              : null,
-          }));
+          records = records.map((record) => {
+            const id = normalizeUserId(record.targetId);
+            return id && String(record.state).toLowerCase() === "completed"
+              ? { ...record, imageUrl: `/api/avatar-image?id=${id}` }
+              : record;
+          });
         }
         return records;
       } catch (error) {

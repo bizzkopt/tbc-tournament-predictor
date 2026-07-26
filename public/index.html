@@ -3,30 +3,206 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Predict TBC tournament outcomes from a Challonge bracket and historical player records.">
-    <title>TBC Tournament Predictor</title>
+    <meta name="description" content="Browse the Tower Battles tournament archive and predict upcoming TBC brackets.">
+    <title>TBC Stats</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23ee5f38'/%3E%3Ctext x='32' y='39' text-anchor='middle' font-family='Arial' font-size='18' font-weight='700' fill='white'%3ETBC%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="./styles.css?v=header-cleanup-1">
+    <link rel="stylesheet" href="./styles.css?v=archive-insights-2">
   </head>
   <body>
     <header class="app-header">
-      <a class="brand" href="#/predictor" aria-label="TBC Tournament Predictor home">
+      <a class="brand" href="#/home" aria-label="TBC Stats home">
         <span class="brand-mark" aria-hidden="true">TBC</span>
-        <span>
-          <strong>Tournament Predictor</strong>
+        <span class="brand-copy">
+          <strong>TBC Stats</strong>
+          <small>Tower Battles tournament archive</small>
         </span>
       </a>
       <nav class="app-navigation" aria-label="Main navigation">
-        <button class="app-navigation-button active" type="button" data-app-view="tournament" aria-current="page">Tournament forecast</button>
-        <button class="app-navigation-button" type="button" data-app-view="duel">Custom matchup</button>
+        <button class="app-navigation-button active" type="button" data-app-view="archive" data-route="/home" aria-current="page">Home</button>
+        <button class="app-navigation-button" type="button" data-app-view="archive" data-route="/events">Events</button>
+        <button class="app-navigation-button" type="button" data-app-view="archive" data-route="/players">Players</button>
+        <button class="app-navigation-button" type="button" data-app-view="archive" data-route="/compare">Compare</button>
+        <button class="app-navigation-button" type="button" data-app-view="tournament" data-route="/predictor">Predictor</button>
+        <button class="app-navigation-button" type="button" data-app-view="duel" data-route="/duel">Matchup</button>
       </nav>
-      <div class="database-status" id="databaseStatus">
-        <span class="status-dot" aria-hidden="true"></span>
-        Loading player records
+      <div class="header-tools">
+        <div class="global-search">
+          <label class="sr-only" for="globalSearch">Search players and tournaments</label>
+          <input id="globalSearch" type="search" placeholder="Search players & tournaments..." autocomplete="off">
+          <div class="global-search-results" id="globalSearchResults" hidden></div>
+        </div>
+        <div class="database-status" id="databaseStatus" title="Database status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="databaseStatusText">Loading records</span>
+        </div>
       </div>
     </header>
 
-    <main class="workspace" id="tournamentWorkspace">
+    <main class="archive-workspace" id="archiveWorkspace">
+      <section class="archive-page" id="archiveHomePage" data-archive-page="home">
+        <header class="archive-page-heading">
+          <div>
+            <p class="archive-kicker">Main tournament records</p>
+            <h1>Tower Battles tournament archive</h1>
+          </div>
+          <p class="archive-snapshot" id="archiveSnapshot"></p>
+        </header>
+
+        <section class="archive-metric-grid" aria-label="Archive totals">
+          <article class="archive-metric"><span>Events</span><strong id="metricEvents">0</strong><small>grouped tournament sessions</small></article>
+          <article class="archive-metric"><span>Brackets</span><strong id="metricBrackets">0</strong><small>main Challonge records</small></article>
+          <article class="archive-metric"><span>Players</span><strong id="metricPlayers">0</strong><small>resolved Roblox accounts</small></article>
+          <article class="archive-metric"><span>Matches</span><strong id="metricMatches">0</strong><small>recorded match rows</small></article>
+          <article class="archive-metric"><span>Team entries</span><strong id="metricEntries">0</strong><small>participant records</small></article>
+        </section>
+
+        <div class="archive-dashboard-grid">
+          <section class="archive-panel">
+            <header class="archive-panel-heading">
+              <div><p class="archive-kicker">Leaderboard</p><h2>Most tournament wins</h2></div>
+              <a href="#/players">All players</a>
+            </header>
+            <div class="archive-table-wrap">
+              <table class="archive-table archive-home-table">
+                <thead><tr><th>#</th><th>Player</th><th>Wins</th><th>Match record</th></tr></thead>
+                <tbody id="homeLeaderboardBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="archive-panel">
+            <header class="archive-panel-heading">
+              <div><p class="archive-kicker">Schedule</p><h2>Latest events</h2></div>
+              <a href="#/events">All events</a>
+            </header>
+            <div class="latest-events" id="homeLatestEvents"></div>
+          </section>
+        </div>
+      </section>
+
+      <section class="archive-page" id="archiveEventsPage" data-archive-page="events" hidden>
+        <header class="archive-page-heading">
+          <div>
+            <p class="archive-kicker">118 grouped sessions</p>
+            <h1>Events</h1>
+          </div>
+          <span class="archive-result-count" id="eventsResultCount"></span>
+        </header>
+        <div class="archive-filter-bar">
+          <label class="archive-search-field">
+            <span class="sr-only">Filter events by title</span>
+            <input id="eventsSearch" type="search" placeholder="Filter by title..." autocomplete="off">
+          </label>
+          <label><span class="sr-only">Event year</span><select id="eventsYear"><option value="">All years</option></select></label>
+          <label><span class="sr-only">TBC era</span><select id="eventsEra"><option value="">TBC1 + TBC2</option><option value="tbc1">TBC1</option><option value="tbc2">TBC2</option></select></label>
+          <label><span class="sr-only">Team size</span><select id="eventsTeamSize"><option value="">All team sizes</option><option value="1v1">1v1</option><option value="2v2">2v2</option><option value="3v3">3v3</option></select></label>
+          <label><span class="sr-only">Event order</span><select id="eventsSort"><option value="date">Latest first</option><option value="strength">Strongest first</option></select></label>
+        </div>
+        <div class="archive-event-list" id="eventsList"></div>
+      </section>
+
+      <section class="archive-page" id="archivePlayersPage" data-archive-page="players" hidden>
+        <header class="archive-page-heading">
+          <div>
+            <p class="archive-kicker">Roblox identities</p>
+            <h1>Players</h1>
+          </div>
+          <span class="archive-result-count" id="playersResultCount"></span>
+        </header>
+        <div class="archive-filter-bar">
+          <label class="archive-search-field">
+            <span class="sr-only">Search players</span>
+            <input id="playersSearch" type="search" placeholder="Search players..." autocomplete="off">
+          </label>
+          <label><span class="sr-only">TBC era</span><select id="playersEra"><option value="">TBC1 + TBC2</option><option value="tbc1">TBC1</option><option value="tbc2">TBC2</option></select></label>
+          <label><span class="sr-only">Team size</span><select id="playersTeamSize"><option value="">All team sizes</option><option value="oneVOne">1v1</option><option value="grouped">2v2 + 3v3</option></select></label>
+        </div>
+        <div class="archive-column-controls" id="playerSortControls" aria-label="Sort player table">
+          <span>Sort by</span>
+          <button type="button" class="active" data-player-sort="wins">Wins</button>
+          <button type="button" data-player-sort="bestStreak">Best streak</button>
+          <button type="button" data-player-sort="finals">Finals</button>
+          <button type="button" data-player-sort="finalWins">Final W</button>
+          <button type="button" data-player-sort="finalLosses">Final L</button>
+          <button type="button" data-player-sort="finalWinRate">Final win %</button>
+          <button type="button" data-player-sort="matchWins">Match W</button>
+          <button type="button" data-player-sort="matchLosses">Match L</button>
+          <button type="button" data-player-sort="matchWinRate">Match win %</button>
+          <button type="button" data-player-sort="entries">Entries</button>
+          <button type="button" data-player-sort="rating">Elo</button>
+          <button type="button" data-player-sort="peakRating">Peak Elo</button>
+          <button type="button" data-player-sort="lastSeen">Last seen</button>
+          <button class="sort-direction-button" id="playersSortDirection" type="button" title="Sort ascending" aria-label="Sort ascending">
+            <span aria-hidden="true">&darr;</span>
+          </button>
+        </div>
+        <div class="archive-table-wrap archive-player-table-wrap">
+          <table class="archive-table archive-player-table">
+            <thead id="playersTableHead">
+              <tr>
+                <th>#</th>
+                <th>Player</th>
+                <th><button type="button" data-player-sort="wins">Wins</button></th>
+                <th><button type="button" data-player-sort="bestStreak">Best streak</button></th>
+                <th><button type="button" data-player-sort="finals">Finals</button></th>
+                <th><button type="button" data-player-sort="finalWins">Final W</button></th>
+                <th><button type="button" data-player-sort="finalLosses">Final L</button></th>
+                <th><button type="button" data-player-sort="finalWinRate">Final win %</button></th>
+                <th><button type="button" data-player-sort="matchWins">Match W</button></th>
+                <th><button type="button" data-player-sort="matchLosses">Match L</button></th>
+                <th><button type="button" data-player-sort="matchWinRate">Match win %</button></th>
+                <th><button type="button" data-player-sort="entries">Entries</button></th>
+                <th><button type="button" data-player-sort="rating">Elo</button></th>
+                <th><button type="button" data-player-sort="peakRating">Peak Elo</button></th>
+                <th><button type="button" data-player-sort="lastSeen">Last seen</button></th>
+              </tr>
+            </thead>
+            <tbody id="playersTableBody"></tbody>
+          </table>
+        </div>
+        <nav class="archive-pagination" aria-label="Player table pages">
+          <button id="playersPreviousPage" type="button">Previous</button>
+          <span id="playersPageStatus"></span>
+          <button id="playersNextPage" type="button">Next</button>
+        </nav>
+      </section>
+
+      <section class="archive-page" id="archivePlayerPage" data-archive-page="player" hidden>
+        <a class="archive-back-link" href="#/players">&larr; Players</a>
+        <div id="playerProfile"></div>
+      </section>
+
+      <section class="archive-page" id="archiveComparePage" data-archive-page="compare" hidden>
+        <header class="archive-page-heading">
+          <div>
+            <p class="archive-kicker">Head-to-head analysis</p>
+            <h1>Compare players</h1>
+          </div>
+        </header>
+        <section class="compare-picker" aria-label="Choose players to compare">
+          <label>
+            <span>Player one</span>
+            <input id="comparePlayerA" type="search" list="comparePlayerOptions" placeholder="Roblox username" autocomplete="off">
+          </label>
+          <button class="compare-swap-button" id="compareSwapButton" type="button" title="Swap players" aria-label="Swap players">&#8646;</button>
+          <label>
+            <span>Player two</span>
+            <input id="comparePlayerB" type="search" list="comparePlayerOptions" placeholder="Roblox username" autocomplete="off">
+          </label>
+          <button class="compare-run-button" id="compareRunButton" type="button">Compare</button>
+          <datalist id="comparePlayerOptions"></datalist>
+        </section>
+        <p class="compare-status" id="compareStatus" aria-live="polite"></p>
+        <div id="compareResults"></div>
+      </section>
+
+      <section class="archive-page" id="archiveEventPage" data-archive-page="event" hidden>
+        <a class="archive-back-link" href="#/events">&larr; Events</a>
+        <div id="eventProfile"></div>
+      </section>
+    </main>
+
+    <main class="workspace" id="tournamentWorkspace" hidden>
       <aside class="setup-panel" aria-label="Prediction setup">
         <div class="panel-heading">
           <div>
@@ -36,10 +212,10 @@
           <button class="icon-button" id="clearButton" type="button" title="Clear forecast" aria-label="Clear forecast">&times;</button>
         </div>
 
-        <form id="bracketForm" class="stack">
+        <form id="bracketForm" class="stack" autocomplete="off">
           <label for="bracketUrl">Challonge tournament link</label>
           <div class="input-action">
-            <input id="bracketUrl" type="url" placeholder="https://challonge.com/example" autocomplete="url">
+            <input id="bracketUrl" type="url" placeholder="https://challonge.com/example" autocomplete="off">
             <button class="secondary-button" id="loadButton" type="submit">Load</button>
           </div>
           <p class="field-note" id="loadStatus">The bracket can be unstarted, but its entrants must be visible.</p>
@@ -87,6 +263,15 @@
           <div class="resolution-summary" id="resolutionSummary" aria-live="polite"></div>
         </div>
 
+        <details class="form-group private-tool-section" id="overrideSettings" hidden>
+          <summary>
+            <span>Temporary adjustments</span>
+            <small id="overrideSummary">None active</small>
+          </summary>
+          <div class="override-list" id="overrideList"></div>
+          <button class="private-tool-reset" id="resetOverridesButton" type="button">Reset adjustments</button>
+        </details>
+
         <fieldset class="form-group forecast-mode">
           <legend>Prediction style</legend>
           <div class="forecast-options" role="radiogroup" aria-label="Prediction style">
@@ -107,10 +292,18 @@
 
         <button class="primary-button" id="predictButton" type="button" disabled>Run prediction</button>
 
-        <div class="recent-section" id="recentSection" hidden>
-          <p class="label">Recent brackets</p>
-          <div id="recentLinks" class="recent-links"></div>
-        </div>
+        <section class="form-group saved-scenarios">
+          <div class="label-row">
+            <label for="scenarioName">Saved scenarios</label>
+            <button class="compact-command-button" id="saveScenarioButton" type="button" disabled>
+              <span aria-hidden="true">&#128190;</span>
+              <span>Save</span>
+            </button>
+          </div>
+          <input id="scenarioName" type="text" maxlength="60" placeholder="Scenario name" autocomplete="off">
+          <div class="saved-scenario-list" id="savedScenarioList"></div>
+        </section>
+
       </aside>
 
       <section class="results-panel" id="resultsPanel" aria-live="polite">
@@ -141,22 +334,39 @@
                 <span class="confidence-badge" id="predictionConfidenceBadge">Confidence</span>
                 <small id="predictionConfidenceDetail"></small>
               </div>
+              <div class="share-actions" aria-label="Share tournament prediction">
+                <button class="share-action-button" id="predictionCopyLinkButton" type="button" title="Copy a link to this forecast">
+                  <span aria-hidden="true">&#128279;</span>
+                  <span class="share-action-label">Copy link</span>
+                </button>
+                <button class="share-action-button" id="predictionExportButton" type="button" title="Download the full projected bracket as a PNG image">
+                  <span aria-hidden="true">&#8681;</span>
+                  <span class="share-action-label">Download bracket</span>
+                </button>
+              </div>
             </div>
           </section>
 
           <nav class="view-tabs" aria-label="Prediction views">
             <button class="tab-button active" type="button" data-view="bracket">Projected bracket</button>
             <button class="tab-button" type="button" data-view="field">Field chances</button>
+            <button class="tab-button" id="explanationTab" type="button" data-view="explanation">Explanation</button>
             <button class="tab-button" id="backtestTab" type="button" data-view="backtest" hidden>Backtest</button>
           </nav>
 
           <section class="view-panel" id="bracketView">
             <div class="bracket-toolbar">
               <p id="bracketSummary"></p>
-              <div class="bracket-scale-control" role="group" aria-label="Bracket display size">
-                <button type="button" class="bracket-scale-button active" data-bracket-scale="auto" aria-pressed="true">Fit all</button>
-                <button type="button" class="bracket-scale-button" data-bracket-scale="compact" aria-pressed="false">Compact</button>
-                <button type="button" class="bracket-scale-button" data-bracket-scale="full" aria-pressed="false">Full size</button>
+              <div class="bracket-toolbar-actions">
+                <div class="bracket-scale-control" role="group" aria-label="Bracket display size">
+                  <button type="button" class="bracket-scale-button active" data-bracket-scale="auto" aria-pressed="true">Fit all</button>
+                  <button type="button" class="bracket-scale-button" data-bracket-scale="compact" aria-pressed="false">Compact</button>
+                  <button type="button" class="bracket-scale-button" data-bracket-scale="full" aria-pressed="false">Full size</button>
+                </div>
+                <button class="spectator-button" id="spectatorButton" type="button" title="Open a clean fullscreen bracket view">
+                  <span aria-hidden="true">&#9974;</span>
+                  <span>Spectator</span>
+                </button>
               </div>
             </div>
             <div class="bracket-scroll" id="bracketScroll">
@@ -173,6 +383,21 @@
                 <tbody id="fieldTableBody"></tbody>
               </table>
             </div>
+          </section>
+
+          <section class="view-panel explanation-view" id="explanationView" hidden>
+            <header class="explanation-heading">
+              <div>
+                <p class="eyebrow">Model breakdown</p>
+                <h3 id="explanationTitle">Match explanation</h3>
+              </div>
+              <label class="explanation-match-picker">
+                <span>Match</span>
+                <select id="explanationMatchSelect"></select>
+              </label>
+            </header>
+            <div class="explanation-probability" id="explanationProbability"></div>
+            <div class="explanation-grid" id="explanationGrid"></div>
           </section>
 
           <section class="view-panel backtest-view" id="backtestView" hidden>
@@ -216,6 +441,8 @@
       </section>
     </main>
 
+    <button class="spectator-exit-button" id="spectatorExitButton" type="button" title="Exit spectator view" aria-label="Exit spectator view" hidden>&times;</button>
+
     <main class="duel-workspace" id="duelWorkspace" hidden>
       <section class="duel-page-heading">
         <div class="duel-page-heading-inner">
@@ -225,10 +452,22 @@
           </div>
           <div class="duel-page-heading-actions">
             <p id="duelPageDescription">Format-aware predictions built from current form, career evidence, and direct matchup history.</p>
-            <button class="duel-reset-button" id="duelResetButton" type="button" title="Reset selected players" disabled>
-              <span aria-hidden="true">&#8634;</span>
-              <span>Reset players</span>
-            </button>
+            <div class="duel-page-controls">
+              <div class="share-actions duel-share-actions" id="duelShareActions" aria-label="Share custom matchup" hidden>
+                <button class="share-action-button" id="duelCopyLinkButton" type="button" title="Copy a link to this matchup">
+                  <span aria-hidden="true">&#128279;</span>
+                  <span class="share-action-label">Copy link</span>
+                </button>
+                <button class="share-action-button" id="duelExportButton" type="button" title="Download this matchup as a PNG image">
+                  <span aria-hidden="true">&#8681;</span>
+                  <span class="share-action-label">Export PNG</span>
+                </button>
+              </div>
+              <button class="duel-reset-button" id="duelResetButton" type="button" title="Reset selected players" disabled>
+                <span aria-hidden="true">&#8634;</span>
+                <span>Reset players</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -354,13 +593,14 @@
       </section>
     </main>
 
-    <script src="./community-tiers.js?v=tbc2-tier-2" defer></script>
     <script src="./ranking-classes.js?v=hybrid-elo-classes-1" defer></script>
     <script src="./competition-core.js?v=all-formats-1" defer></script>
     <script src="./analysis-core.js?v=confidence-backtest-1" defer></script>
-    <script src="./rating-core.js?v=evidence-confidence-2" defer></script>
-    <script src="./duel-core.js?v=custom-teams-1" defer></script>
-    <script src="./avatar-service.js?v=roblox-avatars-4" defer></script>
-    <script src="./app.js?v=confidence-backtest-2" defer></script>
+    <script src="./rating-core.js?v=private-tools-1" defer></script>
+    <script src="./duel-core.js?v=team-synergy-1" defer></script>
+    <script src="./avatar-service.js?v=roblox-avatars-6" defer></script>
+    <script src="./archive-insights.js?v=archive-insights-1" defer></script>
+    <script src="./archive-app.js?v=archive-insights-3" defer></script>
+    <script src="./app.js?v=private-tools-1" defer></script>
   </body>
 </html>

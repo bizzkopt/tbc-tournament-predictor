@@ -113,6 +113,63 @@
     return strongest * carryWeight + supportAverage * (1 - carryWeight);
   }
 
+  function periodSynergySignal(record) {
+    const matches = Math.max(0, Number(record?.matches) || 0);
+    if (!matches) return 0;
+    const wins = Math.max(0, Number(record?.wins) || 0);
+    const posteriorRate = (wins + 2) / (matches + 4);
+    const reliability = matches / (matches + 6);
+    return (posteriorRate - 0.5) * 2 * reliability;
+  }
+
+  function recordSynergySignal(record) {
+    if (!record?.matches) return 0;
+    return periodSynergySignal(record) * 0.65
+      + periodSynergySignal(record.tbc2) * 0.25
+      + periodSynergySignal(record.last365) * 0.1;
+  }
+
+  function recordFrom(records, key) {
+    if (!records || !key) return null;
+    return typeof records.get === "function" ? records.get(key) : records[key];
+  }
+
+  function teamSynergy({ pairRecords, rosterRecords, memberKeys, format }) {
+    const size = rosterSize(format);
+    const keys = [...new Set((memberKeys || []).filter(Boolean))].sort();
+    if (size === 1 || keys.length !== size) {
+      return { adjustment: 0, recordedPairs: 0, totalPairs: 0, pairMatchSamples: 0, exactMatches: 0 };
+    }
+
+    const pairSignals = [];
+    let pairMatchSamples = 0;
+    for (let left = 0; left < keys.length; left += 1) {
+      for (let right = left + 1; right < keys.length; right += 1) {
+        const record = recordFrom(pairRecords, `${format}|${[keys[left], keys[right]].sort().join("|")}`);
+        if (!record?.matches) continue;
+        pairSignals.push(recordSynergySignal(record));
+        pairMatchSamples += Number(record.matches) || 0;
+      }
+    }
+
+    const exactRecord = recordFrom(rosterRecords, `${format}|${keys.join("|")}`);
+    const pairSignal = pairSignals.length
+      ? pairSignals.reduce((sum, value) => sum + value, 0) / pairSignals.length
+      : 0;
+    const exactSignal = recordSynergySignal(exactRecord);
+    let signal = pairSignal;
+    if (size === 3 && exactRecord?.matches) signal = pairSignal * 0.45 + exactSignal * 0.55;
+
+    const cap = size === 2 ? 65 : 55;
+    return {
+      adjustment: Math.round(Math.max(-cap, Math.min(cap, signal * 80)) * 10) / 10,
+      recordedPairs: pairSignals.length,
+      totalPairs: size * (size - 1) / 2,
+      pairMatchSamples,
+      exactMatches: Number(exactRecord?.matches) || 0,
+    };
+  }
+
   return {
     normalizeName,
     seriesWinProbability,
@@ -121,5 +178,8 @@
     searchPlayers,
     rosterSize,
     teamRating,
+    periodSynergySignal,
+    recordSynergySignal,
+    teamSynergy,
   };
 });

@@ -254,7 +254,7 @@
     return Math.max(-40, Math.min(40, shift));
   }
 
-  function gameProbability(options) {
+  function gameProbabilityBreakdown(options) {
     const {
       aRating,
       bRating,
@@ -276,8 +276,26 @@
       scale *= 0.78;
       maximumChance = 0.94;
     }
-    const raw = 1 / (1 + 10 ** ((bRating - aRating - titleMismatch - headToHead - tierMatchup) / scale));
-    return Math.max(1 - maximumChance, Math.min(maximumChance, raw));
+    const ratingDifference = aRating - bRating;
+    const adjustedDifference = ratingDifference + titleMismatch + headToHead + tierMatchup;
+    const rawProbability = 1 / (1 + 10 ** (-adjustedDifference / scale));
+    const probability = Math.max(1 - maximumChance, Math.min(maximumChance, rawProbability));
+    return {
+      probability,
+      rawProbability,
+      ratingDifference,
+      adjustedDifference,
+      titleMismatch,
+      headToHead,
+      tierMatchup,
+      scale,
+      maximumChance,
+      capped: probability !== rawProbability,
+    };
+  }
+
+  function gameProbability(options) {
+    return gameProbabilityBreakdown(options).probability;
   }
 
   return {
@@ -295,6 +313,7 @@
     hasEvenHeadToHead,
     titleMismatchRatingShift,
     headToHeadRatingShift,
+    gameProbabilityBreakdown,
     gameProbability,
   };
 });

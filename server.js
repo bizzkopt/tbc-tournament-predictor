@@ -4,6 +4,7 @@ const path = require("node:path");
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, "public");
+const PLAYER_DATA_FILE = path.join(PUBLIC_DIR, "player-data.json");
 const OUTPUTS_DIR = fs.existsSync(path.join(ROOT, "outputs"))
   ? path.join(ROOT, "outputs")
   : path.join(ROOT, "..", "outputs");
@@ -161,7 +162,7 @@ function loadTemporalStats() {
   return byIdentity;
 }
 
-function loadPlayers() {
+function loadPlayersFromLegacyCsv() {
   const rows = parseCsv(fs.readFileSync(LEADERBOARD_FILE, "utf8"));
   const temporalStatsByIdentity = loadTemporalStats();
   return rows.map((row) => {
@@ -220,6 +221,17 @@ function loadPlayers() {
     activity: temporalStats.activity,
     });
   });
+}
+
+function loadPlayers() {
+  if (!fs.existsSync(PLAYER_DATA_FILE)) {
+    throw new Error("The new-database player dataset is missing. Run npm run build:data.");
+  }
+  const payload = JSON.parse(fs.readFileSync(PLAYER_DATA_FILE, "utf8"));
+  if (payload.generatedFrom !== "main_tournaments.sqlite" || !Array.isArray(payload.players)) {
+    throw new Error("Player data was not generated from the new main_tournaments.sqlite database.");
+  }
+  return payload.players;
 }
 
 function decodeEntities(value) {
@@ -907,7 +919,7 @@ function createServer() {
       return;
     }
     if (request.method === "GET" && requestUrl.pathname === "/api/players") {
-      sendJson(response, 200, { generatedFrom: path.basename(LEADERBOARD_FILE), count: players.length, players });
+      sendJson(response, 200, { generatedFrom: "main_tournaments.sqlite", count: players.length, players });
       return;
     }
     if (request.method === "GET" && requestUrl.pathname === "/api/avatars") {
