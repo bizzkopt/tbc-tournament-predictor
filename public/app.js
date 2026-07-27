@@ -473,7 +473,9 @@ function resolveEntrant(raw, seed) {
 }
 
 function ratingInfluence() {
-  return state.forecastMode === "upsets" ? 0.75 : 1;
+  if (state.forecastMode === "upsets") return 0.75;
+  if (state.forecastMode === "balanced") return 1.25;
+  return 1;
 }
 
 function createPredictionSeed() {
@@ -1470,7 +1472,11 @@ function normalRandom() {
 }
 
 function projectFieldRanking(entrants, random = false) {
-  const noise = state.forecastMode === "upsets" ? 230 : 165;
+  const noise = state.forecastMode === "upsets"
+    ? 230
+    : state.forecastMode === "balanced"
+      ? 125
+      : 165;
   const standings = [...entrants]
     .map((entrant) => ({
       entrant,
