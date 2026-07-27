@@ -21,6 +21,8 @@
     compareWinRanks: new Map(),
     compareFieldSerial: 0,
     comparePlayers: [],
+    headToHeadEvents: [],
+    tournamentsByUrl: new Map(),
   };
 
   const elements = {
@@ -1303,6 +1305,25 @@
     };
   }
 
+  function compareMeetingHistory(left, right) {
+    const insights = root.TbcArchiveInsights;
+    const meetings = insights?.headToHeadMeetings
+      ? insights.headToHeadMeetings(state.headToHeadEvents, left.id, right.id)
+      : [];
+    return meetings.map((meeting) => {
+      const tournament = state.tournamentsByUrl.get(String(meeting.url || ""));
+      const winner = String(meeting.winnerId) === String(left.id) ? left : right;
+      const loser = winner === left ? right : left;
+      return {
+        ...meeting,
+        title: tournament?.title || tournament?.eventTitle || tournament?.label || "Challonge bracket",
+        date: meeting.date || tournament?.date || "",
+        winner,
+        loser,
+      };
+    });
+  }
+
   function formatRecord(stats) {
     const games = (stats?.match?.wins || 0) + (stats?.match?.losses || 0);
     const matchRate = games ? Math.round(((stats.match.wins || 0) / games) * 1000) / 10 : 0;
@@ -1358,10 +1379,21 @@
         const left = players[leftIndex];
         const right = players[rightIndex];
         const record = compareHeadToHead(left, right);
+        const meetings = compareMeetingHistory(left, right);
         pairs.push(`
           <div class="compare-head-to-head-pair">
             <strong>${record.matches ? `${escapeHtml(left.name)} ${record.leftWins} &ndash; ${record.rightWins} ${escapeHtml(right.name)}` : `${escapeHtml(left.name)} vs ${escapeHtml(right.name)}`}</strong>
             <small>${record.matches ? `${record.matches} completed match${record.matches === 1 ? "" : "es"}` : "No recorded 1v1 meetings"}</small>
+            ${meetings.length ? `
+              <div class="compare-meeting-list">
+                ${meetings.map((meeting) => `
+                  <a href="${escapeHtml(meeting.url)}" target="_blank" rel="noopener noreferrer">
+                    <span><b>${escapeHtml(meeting.title)}</b><small>${escapeHtml(formatDate(meeting.date))} &middot; ${escapeHtml(meeting.winner.name)} defeated ${escapeHtml(meeting.loser.name)}</small></span>
+                    <em>Open bracket</em>
+                  </a>
+                `).join("")}
+              </div>
+            ` : ""}
           </div>
         `);
       }
@@ -1513,9 +1545,18 @@
 
   async function initialize() {
     try {
-      const response = await fetch("./archive-data.json?v=archive-insights-1");
+      const [response, headToHeadResponse] = await Promise.all([
+        fetch("./archive-data.json?v=archive-insights-1"),
+        fetch("./head-to-head.json?v=compare-meetings-1").catch(() => null),
+      ]);
       if (!response.ok) throw new Error(`Archive data returned ${response.status}`);
       state.data = await response.json();
+      if (headToHeadResponse?.ok) {
+        const headToHeadData = await headToHeadResponse.json();
+        state.headToHeadEvents = Array.isArray(headToHeadData.events) ? headToHeadData.events : [];
+      }
+      state.tournamentsByUrl = new Map((state.data.tournaments || [])
+        .map((tournament) => [String(tournament.url || ""), tournament]));
       populateYears();
       state.compareRankedPlayers = state.data.players
         .slice()

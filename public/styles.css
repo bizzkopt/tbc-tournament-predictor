@@ -2942,6 +2942,61 @@ body.spectator-mode .bracket-stage { flex: 0 0 auto; }
   font-size: 10px;
 }
 
+.compare-meeting-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.compare-meeting-list a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #30463f;
+  border-radius: 5px;
+  background: #15231f;
+  color: #72b8ff;
+  text-decoration: none;
+}
+
+.compare-meeting-list a:hover,
+.compare-meeting-list a:focus-visible {
+  border-color: #5b8f80;
+  background: #192b25;
+}
+
+.compare-meeting-list a > span {
+  min-width: 0;
+}
+
+.compare-meeting-list b,
+.compare-meeting-list small {
+  display: block;
+}
+
+.compare-meeting-list b {
+  overflow: hidden;
+  color: #d9e6e0;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compare-meeting-list small {
+  margin-top: 3px;
+  color: #91a39b;
+}
+
+.compare-meeting-list em {
+  flex: 0 0 auto;
+  color: #72b8ff;
+  font-size: 9px;
+  font-style: normal;
+}
+
 .compare-table-scroll {
   width: 100%;
   overflow-x: auto;

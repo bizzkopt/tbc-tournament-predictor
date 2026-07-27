@@ -134,10 +134,37 @@
     };
   }
 
+  function headToHeadPairKey(leftId, rightId) {
+    const keys = [leftId, rightId]
+      .map((id) => String(id || "").trim())
+      .filter(Boolean)
+      .map((id) => `u:${id}`)
+      .sort();
+    return keys.length === 2 && keys[0] !== keys[1] ? keys.join("|") : "";
+  }
+
+  function headToHeadMeetings(events, leftId, rightId) {
+    const left = String(leftId || "").trim();
+    const right = String(rightId || "").trim();
+    if (!left || !right || left === right) return [];
+    return (events || [])
+      .filter((event) => {
+        const winner = String(event?.winnerId || "");
+        const loser = String(event?.loserId || "");
+        return (winner === left && loser === right) || (winner === right && loser === left);
+      })
+      .sort((a, b) =>
+        String(b.date || "").localeCompare(String(a.date || ""))
+        || Number(b.order || 0) - Number(a.order || 0)
+        || String(a.url || "").localeCompare(String(b.url || "")));
+  }
+
   return {
     clamp,
     formatLabel,
     formatShare,
+    headToHeadMeetings,
+    headToHeadPairKey,
     recentEntries,
     similarity,
     similarPlayers,
