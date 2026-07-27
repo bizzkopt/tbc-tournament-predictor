@@ -204,11 +204,12 @@
     const bTier = bStats?.tierRating;
     if (!Number.isFinite(aTier) || !Number.isFinite(bTier)) return 0;
 
-    // After four or more tied meetings, use the current community tier as a
-    // measured tiebreaker instead of allowing older aggregate records to decide it.
+    // When title evidence is similar, current community tiers should separate
+    // players whose short-term match records point in the wrong direction.
     const repeatedTie = hasEvenHeadToHead(record);
-    const multiplier = repeatedTie ? 1.6 : 0.85;
-    const limit = repeatedTie ? 120 : 90;
+    const similarAchievements = Math.abs((aStats?.wins || 0) - (bStats?.wins || 0)) <= 1;
+    const multiplier = repeatedTie ? 1.6 : similarAchievements ? 1.5 : 0.85;
+    const limit = repeatedTie ? 120 : similarAchievements ? 170 : 90;
     return Math.max(-limit, Math.min(limit, (aTier - bTier) * multiplier));
   }
 

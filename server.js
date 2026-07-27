@@ -921,7 +921,10 @@ function serveFile(response, pathname) {
     return;
   }
   const mime = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml" }[path.extname(file)] || "application/octet-stream";
-  response.writeHead(200, { "content-type": `${mime}; charset=utf-8` });
+  response.writeHead(200, {
+    "content-type": `${mime}; charset=utf-8`,
+    "cache-control": "no-store",
+  });
   fs.createReadStream(file).pipe(response);
 }
 
