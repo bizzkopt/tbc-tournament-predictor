@@ -3,7 +3,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.TbcAvatarService = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function createAvatarService(root) {
-  const STORAGE_KEY = "tbc-roblox-avatar-cache-v3";
+  const STORAGE_KEY = "tbc-roblox-avatar-cache-v4";
   const POSITIVE_TTL = 24 * 60 * 60 * 1000;
   const NEGATIVE_TTL = 5 * 60 * 1000;
   const memory = new Map();
@@ -94,24 +94,36 @@
     }
   }
 
-  function endpoint(ids, local) {
+  function endpoint(ids, source) {
     const joined = encodeURIComponent(ids.join(","));
-    if (local) return `/api/avatars?ids=${joined}`;
+    if (source === "local") return `/api/avatars?ids=${joined}`;
+    if (source === "proxy") {
+      return `https://thumbnails.roproxy.com/v1/users/avatar-headshot?userIds=${joined}&size=150x150&format=Png&isCircular=true`;
+    }
     return `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${joined}&size=150x150&format=Png&isCircular=true`;
   }
 
   async function fetchFrom(url) {
-    const response = await root.fetch(url, { headers: { accept: "application/json" } });
-    if (!response.ok) throw new Error(`Avatar service returned ${response.status}`);
-    const payload = await response.json();
-    return Array.isArray(payload.data) ? payload.data : [];
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeout = setTimeout(() => controller?.abort(), 8000);
+    try {
+      const response = await root.fetch(url, {
+        headers: { accept: "application/json" },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!response.ok) throw new Error(`Avatar service returned ${response.status}`);
+      const payload = await response.json();
+      return Array.isArray(payload.data) ? payload.data : [];
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async function fetchBatch(ids) {
     const hostedPage = ["http:", "https:"].includes(root.location?.protocol);
     const sources = hostedPage
-      ? [endpoint(ids, true), endpoint(ids, false)]
-      : [endpoint(ids, false)];
+      ? [endpoint(ids, "local"), endpoint(ids, "official"), endpoint(ids, "proxy")]
+      : [endpoint(ids, "official"), endpoint(ids, "proxy")];
     let lastError = null;
     for (const source of sources) {
       try {
@@ -122,17 +134,12 @@
           .filter(Boolean);
         if (waiting.length) {
           await new Promise((resolve) => setTimeout(resolve, 700));
-          const refreshed = await fetchFrom(source.includes("/api/avatars") ? endpoint(waiting, true) : endpoint(waiting, false));
+          const refreshedSource = source.startsWith("/api/avatars")
+            ? "local"
+            : source.includes("roproxy.com") ? "proxy" : "official";
+          const refreshed = await fetchFrom(endpoint(waiting, refreshedSource));
           const refreshedById = new Map(refreshed.map((record) => [String(record.targetId), record]));
           records = records.map((record) => refreshedById.get(String(record.targetId)) || record);
-        }
-        if (source.startsWith("/api/avatars")) {
-          records = records.map((record) => {
-            const id = normalizeUserId(record.targetId);
-            return id && String(record.state).toLowerCase() === "completed"
-              ? { ...record, imageUrl: `/api/avatar-image?id=${id}` }
-              : record;
-          });
         }
         return records;
       } catch (error) {
@@ -147,6 +154,17 @@
     setCachedValue(id, resolved);
     pending.get(id)?.resolve(resolved);
     pending.delete(id);
+  }
+
+  function avatarCandidates(userId, preferred) {
+    const id = normalizeUserId(userId);
+    if (!id) return [];
+    const hostedPage = ["http:", "https:"].includes(root.location?.protocol);
+    return [...new Set([
+      isAvatarImageUrl(preferred) ? preferred : null,
+      hostedPage ? `/api/avatar-image?id=${id}` : null,
+      directHeadshotUrl(id),
+    ].filter(Boolean))];
   }
 
   async function flushQueue() {
@@ -204,6 +222,7 @@
 
   return {
     getAvatarUrl,
+    avatarCandidates,
     directHeadshotUrl,
     invalidate,
     isAvatarImageUrl,

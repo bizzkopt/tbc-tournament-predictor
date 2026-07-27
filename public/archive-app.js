@@ -158,20 +158,28 @@
       const url = await service.getAvatarUrl(avatar.dataset.avatarId);
       if (url) {
         const image = document.createElement("img");
-        image.src = url;
         image.alt = "";
         image.loading = "lazy";
         image.referrerPolicy = "no-referrer";
-        image.addEventListener("error", () => {
-          const fallbackUrl = service.directHeadshotUrl(avatar.dataset.avatarId);
-          if (image.src.includes("/api/avatar-image") && fallbackUrl && image.dataset.fallbackTried !== "true") {
-            image.dataset.fallbackTried = "true";
-            image.src = fallbackUrl;
+        const candidates = service.avatarCandidates?.(avatar.dataset.avatarId, url) || [url];
+        let candidateIndex = 0;
+        let loadTimer = null;
+        const tryNext = () => {
+          clearTimeout(loadTimer);
+          const next = candidates[candidateIndex++];
+          if (!next) {
+            image.remove();
             return;
           }
-          image.remove();
-        });
+          image.src = next;
+          loadTimer = setTimeout(() => {
+            if (!image.complete || !image.naturalWidth) tryNext();
+          }, 9000);
+        };
+        image.addEventListener("load", () => clearTimeout(loadTimer));
+        image.addEventListener("error", tryNext);
         avatar.prepend(image);
+        tryNext();
       }
       avatar.dataset.avatarReady = "true";
     }));

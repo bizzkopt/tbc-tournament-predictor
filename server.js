@@ -13,7 +13,10 @@ const CAREER_RECORDS_FILE = path.join(OUTPUTS_DIR, "player_career_records.json")
 const TOURNAMENT_DATES_FILE = path.join(OUTPUTS_DIR, "accurate_tournament_list_chronological.csv");
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || "0.0.0.0";
-const ROBLOX_AVATAR_ENDPOINT = "https://thumbnails.roblox.com/v1/users/avatar-headshot";
+const ROBLOX_AVATAR_ENDPOINTS = [
+  "https://thumbnails.roblox.com/v1/users/avatar-headshot",
+  "https://thumbnails.roproxy.com/v1/users/avatar-headshot",
+];
 const avatarCache = new Map();
 const avatarImageCache = new Map();
 
@@ -839,20 +842,32 @@ async function fetchAvatarHeadshots(ids) {
   const now = Date.now();
   const missing = ids.filter((id) => !avatarCache.has(id) || avatarCache.get(id).expires <= now);
   if (missing.length) {
-    const url = new URL(ROBLOX_AVATAR_ENDPOINT);
-    url.searchParams.set("userIds", missing.join(","));
-    url.searchParams.set("size", "150x150");
-    url.searchParams.set("format", "Png");
-    url.searchParams.set("isCircular", "true");
-    const upstream = await fetch(url, {
-      signal: AbortSignal.timeout(15000),
-      headers: {
-        accept: "application/json",
-        "user-agent": "Mozilla/5.0 TBC-Tournament-Predictor/1.0",
-      },
-    });
-    if (!upstream.ok) throw new Error(`Roblox returned ${upstream.status}`);
-    const payload = await upstream.json();
+    let payload = null;
+    let lastError = null;
+    for (const endpoint of ROBLOX_AVATAR_ENDPOINTS) {
+      try {
+        const url = new URL(endpoint);
+        url.searchParams.set("userIds", missing.join(","));
+        url.searchParams.set("size", "150x150");
+        url.searchParams.set("format", "Png");
+        url.searchParams.set("isCircular", "true");
+        const upstream = await fetch(url, {
+          signal: AbortSignal.timeout(10000),
+          headers: {
+            accept: "application/json",
+            "user-agent": "Mozilla/5.0 TBC-Tournament-Predictor/1.0",
+          },
+        });
+        if (!upstream.ok) throw new Error(`${url.hostname} returned ${upstream.status}`);
+        const candidate = await upstream.json();
+        if (!Array.isArray(candidate?.data)) throw new Error(`${url.hostname} returned invalid avatar data`);
+        payload = candidate;
+        break;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (!payload) throw lastError || new Error("Roblox avatar services were unavailable.");
     const byId = new Map((payload.data || []).map((record) => [String(record.targetId), record]));
     for (const id of missing) {
       const record = byId.get(id) || { targetId: Number(id), state: "Error", imageUrl: null };
