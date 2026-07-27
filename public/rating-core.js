@@ -207,8 +207,8 @@
     // After four or more tied meetings, use the current community tier as a
     // measured tiebreaker instead of allowing older aggregate records to decide it.
     const repeatedTie = hasEvenHeadToHead(record);
-    const multiplier = repeatedTie ? 1.6 : 0.35;
-    const limit = repeatedTie ? 120 : 50;
+    const multiplier = repeatedTie ? 1.6 : 0.85;
+    const limit = repeatedTie ? 120 : 90;
     return Math.max(-limit, Math.min(limit, (aTier - bTier) * multiplier));
   }
 

@@ -3983,6 +3983,7 @@ async function initialize() {
     }
     state.players = result.players;
     buildAliasIndex(state.players);
+    applyCommunityTiers();
     state.tournamentHistory = globalThis.TbcHistoricalCore.buildTournamentIndex(state.players);
     loadOverrides();
     loadSavedScenarios();
