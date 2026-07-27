@@ -3105,37 +3105,43 @@ function loadPlayerAvatar(container, player) {
   container.setAttribute("aria-hidden", "true");
   if (!userId || !globalThis.TbcAvatarService) return;
 
-  globalThis.TbcAvatarService.getAvatarUrl(userId).then((imageUrl) => {
-    if (!imageUrl || container.dataset.avatarFor !== userId) return;
-    const image = document.createElement("img");
-    image.className = "roblox-avatar";
-    image.alt = "";
-    image.decoding = "async";
-    image.referrerPolicy = "no-referrer";
-    const candidates = globalThis.TbcAvatarService.avatarCandidates?.(userId, imageUrl) || [imageUrl];
-    let candidateIndex = 0;
-    let loadTimer = null;
-    const tryNext = () => {
-      clearTimeout(loadTimer);
-      const next = candidates[candidateIndex++];
-      if (!next) {
-        container.classList.remove("has-avatar");
-        globalThis.TbcAvatarService.invalidate(userId);
-        image.remove();
-        return;
-      }
-      image.src = next;
-      loadTimer = setTimeout(() => {
-        if (!image.complete || !image.naturalWidth) tryNext();
-      }, 9000);
-    };
-    image.addEventListener("load", () => {
-      clearTimeout(loadTimer);
-      if (container.dataset.avatarFor === userId) container.classList.add("has-avatar");
-    });
-    image.addEventListener("error", tryNext);
-    container.append(image);
-    tryNext();
+  const service = globalThis.TbcAvatarService;
+  const directUrl = service.directHeadshotUrl?.(userId);
+  if (!directUrl) return;
+
+  const image = document.createElement("img");
+  image.className = "roblox-avatar";
+  image.alt = "";
+  image.decoding = "async";
+  image.referrerPolicy = "no-referrer";
+  const candidates = service.avatarCandidates?.(userId, directUrl) || [directUrl];
+  let candidateIndex = 0;
+  let loadTimer = null;
+  const tryNext = () => {
+    clearTimeout(loadTimer);
+    const next = candidates[candidateIndex++];
+    if (!next) {
+      container.classList.remove("has-avatar");
+      service.invalidate(userId);
+      image.remove();
+      return;
+    }
+    image.src = next;
+    loadTimer = setTimeout(() => {
+      if (!image.complete || !image.naturalWidth) tryNext();
+    }, 9000);
+  };
+  image.addEventListener("load", () => {
+    clearTimeout(loadTimer);
+    if (container.dataset.avatarFor === userId) container.classList.add("has-avatar");
+  });
+  image.addEventListener("error", tryNext);
+  container.append(image);
+  tryNext();
+
+  service.getAvatarUrl(userId).then((resolvedUrl) => {
+    if (!resolvedUrl || candidates.includes(resolvedUrl) || image.naturalWidth) return;
+    candidates.splice(candidateIndex, 0, resolvedUrl);
   });
 }
 

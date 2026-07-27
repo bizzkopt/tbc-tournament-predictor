@@ -155,13 +155,14 @@
     const avatars = [...scope.querySelectorAll("[data-avatar-id]:not([data-avatar-ready])")];
     await Promise.all(avatars.map(async (avatar) => {
       avatar.dataset.avatarReady = "pending";
-      const url = await service.getAvatarUrl(avatar.dataset.avatarId);
-      if (url) {
+      const userId = avatar.dataset.avatarId;
+      const directUrl = service.directHeadshotUrl?.(userId);
+      if (directUrl) {
         const image = document.createElement("img");
         image.alt = "";
         image.loading = "lazy";
         image.referrerPolicy = "no-referrer";
-        const candidates = service.avatarCandidates?.(avatar.dataset.avatarId, url) || [url];
+        const candidates = service.avatarCandidates?.(userId, directUrl) || [directUrl];
         let candidateIndex = 0;
         let loadTimer = null;
         const tryNext = () => {
@@ -180,6 +181,11 @@
         image.addEventListener("error", tryNext);
         avatar.prepend(image);
         tryNext();
+
+        service.getAvatarUrl(userId).then((resolvedUrl) => {
+          if (!resolvedUrl || candidates.includes(resolvedUrl) || image.naturalWidth) return;
+          candidates.splice(candidateIndex, 0, resolvedUrl);
+        });
       }
       avatar.dataset.avatarReady = "true";
     }));
