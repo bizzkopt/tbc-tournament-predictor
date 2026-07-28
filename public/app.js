@@ -57,9 +57,74 @@ const state = {
 };
 
 const duelControls = new Map();
+let bracketCachePromise = null;
 
 function apiUrl(pathname) {
   return globalThis.TbcRuntime?.apiUrl?.(pathname) || pathname;
+}
+
+function bracketSlug(value) {
+  try {
+    const url = new URL(String(value || ""), globalThis.location?.href || "https://challonge.com");
+    const segments = url.pathname.split("/").filter(Boolean);
+    while (/^(?:standings|module)$/i.test(segments.at(-1) || "")) segments.pop();
+    return String(segments.at(-1) || "").replace(/\.svg$/i, "").toLowerCase();
+  } catch {
+    return String(value || "").split("/").filter(Boolean).at(-1)?.replace(/\.svg$/i, "").toLowerCase() || "";
+  }
+}
+
+async function archivedBracket(value) {
+  if (!bracketCachePromise) {
+    bracketCachePromise = fetch("bracket-cache.json", { cache: "no-cache" })
+      .then((response) => {
+        if (!response.ok) throw new Error("Archived bracket data is unavailable.");
+        return response.json();
+      })
+      .catch((error) => {
+        bracketCachePromise = null;
+        throw error;
+      });
+  }
+  const payload = await bracketCachePromise;
+  return payload.brackets?.[bracketSlug(value)] || null;
+}
+
+async function liveBracket(value) {
+  const controller = new AbortController();
+  const timeout = globalThis.setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetch(apiUrl("/api/bracket"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: value }),
+      signal: controller.signal,
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Could not load the live bracket.");
+    return result;
+  } finally {
+    globalThis.clearTimeout(timeout);
+  }
+}
+
+async function bracketData(value) {
+  const usesRemoteApi = Boolean(globalThis.TbcRuntime?.apiBase);
+  if (usesRemoteApi) {
+    const cached = await archivedBracket(value).catch(() => null);
+    if (cached) return cached;
+  }
+  try {
+    return await liveBracket(value);
+  } catch (liveError) {
+    const cached = await archivedBracket(value).catch(() => null);
+    if (cached) return cached;
+    throw new Error(
+      usesRemoteApi
+        ? "This bracket is not in the archive, and the live Challonge loader is temporarily unavailable."
+        : liveError.message || "Could not load that bracket.",
+    );
+  }
 }
 
 // An entrant without a resolved historical identity starts below the recorded field.
@@ -2980,13 +3045,7 @@ async function loadBracket(url) {
   elements.loadButton.textContent = "Loading";
   setLoadStatus("Reading the visible bracket entrants…");
   try {
-    const response = await fetch(apiUrl("/api/bracket"), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Could not load bracket");
+    const result = await bracketData(url);
     state.sourceUrl = result.base;
     const historicalContext = activateHistoricalContext(result.base);
     setCompetitionType(result.competitionType || "single-elimination", { preserveData: true });
@@ -3000,7 +3059,8 @@ async function loadBracket(url) {
     elements.entrantsInput.value = result.entrants.join("\n");
     parseEntrants({ preserveExact: true });
     const historicalNotice = historicalContext ? ` ${historicalModeLabel()}.` : "";
-    setLoadStatus(`Loaded ${result.entrants.length} entrants and detected ${competitionLabel().toLowerCase()} from ${result.slug} as ${state.format}.${historicalNotice}`, "success");
+    const archiveNotice = result.archived ? " from the archive snapshot" : "";
+    setLoadStatus(`Loaded ${result.entrants.length} entrants and detected ${competitionLabel().toLowerCase()} from ${result.slug}${archiveNotice} as ${state.format}.${historicalNotice}`, "success");
     return true;
   } catch (error) {
     setLoadStatus(`${error.message} You can still paste the entrants below.`, "error");

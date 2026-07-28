@@ -590,8 +590,7 @@ function normalizedSlot(match, side) {
   };
 }
 
-function parseTournamentPage(html) {
-  const data = embeddedTournamentData(html);
+function parseTournamentData(data) {
   const tournament = competitionResource(data) || {};
   const participants = uniqueParticipants(data);
   const rawMatches = flattenedMatches(data);
@@ -707,6 +706,10 @@ function parseTournamentPage(html) {
   };
 }
 
+function parseTournamentPage(html) {
+  return parseTournamentData(embeddedTournamentData(html));
+}
+
 function competitionWinnerSlot(match) {
   const winnerId = String(match?.winnerId ?? "");
   if (winnerId) {
@@ -718,6 +721,52 @@ function competitionWinnerSlot(match) {
     return scores[0] > scores[1] ? 0 : 1;
   }
   return null;
+}
+
+function competitionToExactRounds(competition) {
+  if (!Array.isArray(competition?.rounds)) return [];
+  const sourceByIdentifier = new Map();
+  const positiveRounds = competition.rounds
+    .filter((round) => Number(round.number) > 0)
+    .sort((left, right) => Number(left.number) - Number(right.number));
+  const rounds = positiveRounds.map((round, roundIndex) => {
+    const matches = (round.matches || []).map((match, matchIndex) => {
+      const sources = [];
+      const sourceSlots = {};
+      (match.slots || []).forEach((slot, slotIndex) => {
+        const source = sourceByIdentifier.get(String(slot?.sourceIdentifier || ""));
+        if (!source || source.roundIndex !== roundIndex - 1) return;
+        sources.push(source.matchIndex);
+        sourceSlots[String(source.matchIndex)] = slotIndex;
+      });
+      const winnerSlot = competitionWinnerSlot(match);
+      const slots = match.slots || [];
+      const rowGap = 46;
+      const spacing = rowGap * (2 ** roundIndex);
+      const y = matchIndex * spacing + (spacing - rowGap) / 2;
+      const template = {
+        x: roundIndex,
+        y,
+        entries: slots.map((slot) => slot?.name || "").filter(Boolean),
+        sources,
+        sourceSlots,
+        actual: {
+          id: match.id,
+          identifier: match.identifier,
+          state: match.state,
+          complete: /^complete/i.test(match.state) && winnerSlot !== null,
+          scores: match.scores || [],
+          winnerSlot,
+          winnerName: winnerSlot === null ? "" : slots[winnerSlot]?.name || "",
+          loserName: winnerSlot === null ? "" : slots[1 - winnerSlot]?.name || "",
+        },
+      };
+      sourceByIdentifier.set(String(match.identifier), { roundIndex, matchIndex });
+      return template;
+    });
+    return { x: roundIndex, matches };
+  });
+  return rounds.filter((round) => round.matches.length);
 }
 
 function attachCompetitionResults(svgRounds, competition) {
@@ -1064,5 +1113,7 @@ module.exports = {
   parseCsv,
   parseAvatarIds,
   parseSvg,
+  parseTournamentData,
   parseTournamentPage,
+  competitionToExactRounds,
 };
