@@ -908,8 +908,18 @@ async function fetchAvatarImage(id) {
   return value;
 }
 
+const API_CORS_HEADERS = Object.freeze({
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "Content-Type, Accept",
+});
+
 function sendJson(response, status, value) {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.writeHead(status, {
+    ...API_CORS_HEADERS,
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
   response.end(JSON.stringify(value));
 }
 
@@ -932,6 +942,14 @@ function createServer() {
   const players = loadPlayers();
   return http.createServer((request, response) => {
     const requestUrl = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+    if (request.method === "OPTIONS" && requestUrl.pathname.startsWith("/api/")) {
+      response.writeHead(204, {
+        ...API_CORS_HEADERS,
+        "access-control-max-age": "86400",
+      });
+      response.end();
+      return;
+    }
     if (request.method === "GET" && requestUrl.pathname === "/health") {
       sendJson(response, 200, { status: "ok" });
       return;
@@ -960,6 +978,7 @@ function createServer() {
       fetchAvatarImage(id)
         .then((avatar) => {
           response.writeHead(200, {
+            ...API_CORS_HEADERS,
             "content-type": avatar.contentType,
             "content-length": avatar.body.length,
             "cache-control": "public, max-age=86400",

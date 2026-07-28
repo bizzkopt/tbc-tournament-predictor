@@ -58,6 +58,10 @@ const state = {
 
 const duelControls = new Map();
 
+function apiUrl(pathname) {
+  return globalThis.TbcRuntime?.apiUrl?.(pathname) || pathname;
+}
+
 // An entrant without a resolved historical identity starts below the recorded field.
 const UNMATCHED_PLAYER_RATING = 900;
 const DUEL_SUGGESTION_PAGE_SIZE = 24;
@@ -2976,7 +2980,7 @@ async function loadBracket(url) {
   elements.loadButton.textContent = "Loading";
   setLoadStatus("Reading the visible bracket entrants…");
   try {
-    const response = await fetch("/api/bracket", {
+    const response = await fetch(apiUrl("/api/bracket"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ url }),

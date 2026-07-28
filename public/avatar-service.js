@@ -17,6 +17,10 @@
     return /^\d{1,20}$/.test(id) && id !== "0" ? id : "";
   }
 
+  function apiUrl(pathname) {
+    return root.TbcRuntime?.apiUrl?.(pathname) || pathname;
+  }
+
   function isRobloxImageUrl(value) {
     try {
       const url = new URL(String(value || ""));
@@ -30,8 +34,10 @@
 
   function isLocalAvatarUrl(value) {
     try {
-      const url = new URL(String(value || ""), "http://localhost");
-      return url.origin === "http://localhost"
+      const pageOrigin = root.location?.origin || "http://localhost";
+      const url = new URL(String(value || ""), pageOrigin);
+      const apiOrigin = new URL(apiUrl("/api/avatar-image"), pageOrigin).origin;
+      return (url.origin === new URL(pageOrigin).origin || url.origin === apiOrigin)
         && url.pathname === "/api/avatar-image"
         && Boolean(normalizeUserId(url.searchParams.get("id")));
     } catch {
@@ -96,7 +102,7 @@
 
   function endpoint(ids, source) {
     const joined = encodeURIComponent(ids.join(","));
-    if (source === "local") return `/api/avatars?ids=${joined}`;
+    if (source === "local") return apiUrl(`/api/avatars?ids=${joined}`);
     if (source === "proxy") {
       return `https://thumbnails.roproxy.com/v1/users/avatar-headshot?userIds=${joined}&size=150x150&format=Png&isCircular=true`;
     }
@@ -134,7 +140,7 @@
           .filter(Boolean);
         if (waiting.length) {
           await new Promise((resolve) => setTimeout(resolve, 700));
-          const refreshedSource = source.startsWith("/api/avatars")
+          const refreshedSource = new URL(source, root.location?.origin || "http://localhost").pathname === "/api/avatars"
             ? "local"
             : source.includes("roproxy.com") ? "proxy" : "official";
           const refreshed = await fetchFrom(endpoint(waiting, refreshedSource));
@@ -162,7 +168,7 @@
     const hostedPage = ["http:", "https:"].includes(root.location?.protocol);
     return [...new Set([
       isAvatarImageUrl(preferred) ? preferred : null,
-      hostedPage ? `/api/avatar-image?id=${id}` : null,
+      hostedPage ? apiUrl(`/api/avatar-image?id=${id}`) : null,
       directHeadshotUrl(id),
     ].filter(Boolean))];
   }
