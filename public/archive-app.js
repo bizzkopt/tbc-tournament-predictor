@@ -873,7 +873,10 @@
       const resultClass = point.result === "1st" ? " win" : point.result === "2nd" ? " final" : "";
       const matches = finiteNumber(point.matchWins) + finiteNumber(point.matchLosses);
       const tooltip = `${formatDate(point.date)} · ${point.title} · ${point.result} · ${point.rating || "unrated"} Elo · ${matches ? `${point.matchWins}-${point.matchLosses} matches` : "no scored matches"}`;
-      return `<circle class="form-chart-point${resultClass}" cx="${fixed(x, 2)}" cy="${fixed(y, 2)}" r="${point.result === "1st" ? 6 : 4}"><title>${escapeHtml(tooltip)}</title></circle>`;
+      const pointCircle = `<circle class="form-chart-point${resultClass}" cx="${fixed(x, 2)}" cy="${fixed(y, 2)}" r="${point.result === "1st" ? 6 : 4}"><title>${escapeHtml(tooltip)}</title></circle>`;
+      return point.url
+        ? `<a class="form-chart-point-link" href="${escapeHtml(point.url)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(`Open ${point.title} bracket`)}">${pointCircle}</a>`
+        : pointCircle;
     }).join("");
     const lastFive = points.slice(-5);
     const recentMatchWins = lastFive.reduce((sum, point) => sum + finiteNumber(point.matchWins), 0);

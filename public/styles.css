@@ -2165,6 +2165,18 @@ body.spectator-mode .bracket-stage { flex: 0 0 auto; }
   stroke-width: 2;
 }
 
+.form-chart-point-link {
+  cursor: pointer;
+  outline: none;
+}
+
+.form-chart-point-link:hover .form-chart-point,
+.form-chart-point-link:focus-visible .form-chart-point {
+  stroke: #ffffff;
+  stroke-width: 3;
+  filter: drop-shadow(0 0 4px rgba(110, 217, 204, 0.8));
+}
+
 .form-chart-point.final {
   fill: #a69af1;
   stroke: #d1cafd;
