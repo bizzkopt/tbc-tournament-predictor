@@ -180,7 +180,9 @@ test("ships renderable archived brackets for static hosting", () => {
   const elimination = cache.brackets.wakananana;
   const roundRobin = cache.brackets.f8mt4fww;
 
-  assert.equal(cache.count, 288);
+  assert.equal(cache.count, 292);
+  assert.equal(cache.brackets.chikiflores.entrants.length, 36);
+  assert.equal(cache.brackets.yooowsg.entrants.length, 11);
   assert.deepEqual(elimination.rounds.map((round) => round.matches.length), [4, 2, 1]);
   assert.deepEqual(elimination.rounds[2].matches[0].sources, [0, 1]);
   assert.equal(roundRobin.competitionType, "round-robin");
@@ -266,10 +268,10 @@ test("loads format-specific TBC2 form for predictions", () => {
   const player = loadPlayers().find((entry) => entry.name === "pepper2371");
   assert.ok(player);
   assert.equal(player.hybridRank, 7);
-  assert.equal(player.hybridRating, 2605);
+  assert.equal(player.hybridRating, 2612);
   assert.equal(player.hybridStatus, "Established");
-  assert.equal(player.hybridMatches, 148);
-  assert.equal(player.tbc2.overall.played, 4);
+  assert.equal(player.hybridMatches, 150);
+  assert.equal(player.tbc2.overall.played, 5);
   assert.equal(typeof player.tbc2.oneVOne.finals, "number");
   assert.deepEqual(Object.keys(player.tbc2.grouped.match), ["wins", "losses"]);
 });
